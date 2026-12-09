@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 namespace larp::gpu {
@@ -34,6 +35,10 @@ private:
     std::mutex mutex_;
     std::vector<Waiter> waiters_;
 };
+
+[[nodiscard]] std::optional<UINT64> read_fence_address(UINT64 address);
+bool write_fence_address(UINT64 address, UINT64 value, UINT bytes);
+TitleFence* title_fence(const object::Object* fence);
 
 HRESULT WINAPI create_title_fence(const object::Object* device, UINT64 initial, UINT flags,
                                   const object::Iid* iid, const object::Object** out);

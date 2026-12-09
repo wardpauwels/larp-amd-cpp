@@ -3,6 +3,9 @@
 #include <larp/gpu/fence.hpp>
 #include <larp/gpu/frame.hpp>
 #include <larp/gpu/list.hpp>
+#include <larp/gpu/queue.hpp>
+#include <larp/gpu/title_list.hpp>
+#include <larp/gpu/title_resource.hpp>
 #include <larp/gpu/resource_layout.hpp>
 #include <larp/gpu/root.hpp>
 
@@ -116,22 +119,32 @@ const auto functions = [] {
     object::initialize_table(table);
     table[0] = method(query_interface);
     table[7] = method(node_count);
+    table[8] = method(create_title_queue);
     table[9] = method(create_title_allocator);
+    table[12] = method(create_title_list);
     table[13] = method(check_feature_support);
     table[15] = method(descriptor_increment);
     table[16] = method(root::create);
     table[25] = method(resource::allocation_info);
     table[26] = method(resource::custom_heap_properties);
+    table[27] = method(resource::create_committed);
+    table[28] = method(resource::create_heap);
+    table[29] = method(resource::create_placed);
     table[36] = method(create_title_fence);
     table[38] = method(resource::copyable_footprints);
+    table[48] = method(create_title_queue_x);
     table[57] = method(unknown_pipeline);
     table[67] = method(unknown_pipeline);
     table[69] = method(ignore);
+    table[73] = method(create_title_list_x);
+    table[76] = method(resource::create_committed);
     table[78] = method(frame::set_interval);
     table[79] = method(frame::schedule);
     table[80] = method(frame::wait);
     table[81] = method(frame::statistics);
     table[108] = method(resource::allocation_info2);
+    table[127] = method(resource::create_committed3);
+    table[133] = method(resource::create_at_address);
     return table;
 }();
 

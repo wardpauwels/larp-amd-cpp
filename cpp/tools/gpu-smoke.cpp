@@ -7,11 +7,14 @@
 #include <larp/gpu/frame.hpp>
 #include <larp/gpu/host.hpp>
 #include <larp/gpu/list.hpp>
+#include <larp/gpu/queue.hpp>
 #include <larp/gpu/regions.hpp>
 #include <larp/gpu/resource.hpp>
 #include <larp/gpu/resource_layout.hpp>
 #include <larp/gpu/root.hpp>
 #include <larp/gpu/texheap.hpp>
+#include <larp/gpu/title_list.hpp>
+#include <larp/gpu/title_resource.hpp>
 
 #include <array>
 #include <barrier>
@@ -227,6 +230,139 @@ bool check_title_resource_layouts() {
     footprints(device, &texture, 2, 1, 0, layouts.data(), rows.data(), row_sizes.data(), &total);
     constexpr UINT64 invalid = (std::numeric_limits<UINT64>::max)();
     return total == invalid && layouts[0].Offset == invalid && row_sizes[0] == invalid;
+}
+
+bool check_title_queue(bool newer) {
+    namespace object = larp::gpu::object;
+    const auto* device = larp::gpu::device::title_device();
+    using Release = UINT (WINAPI*)(const object::Object*);
+    const auto release = [](const object::Object* value) {
+        if (value) std::bit_cast<Release>(value->table[2])(value);
+    };
+    using Ref = std::unique_ptr<const object::Object, decltype(release)>;
+    if (newer) {
+        constexpr std::uint32_t parameters[]{0x0002'0004};
+        const object::Iid iid{__uuidof(ID3D12Device11)};
+        const object::Object* created = nullptr;
+        if (larp::gpu::device::create(nullptr, parameters, &iid, &created) != S_OK) return false;
+        const Ref ref(created, release);
+    }
+
+    const auto create_queue = std::bit_cast<decltype(&larp::gpu::create_title_queue)>(device->table[8]);
+    const auto create_allocator = std::bit_cast<decltype(&larp::gpu::create_title_allocator)>(device->table[9]);
+    const auto create_list = std::bit_cast<decltype(&larp::gpu::create_title_list)>(device->table[12]);
+    const auto create_fence = std::bit_cast<decltype(&larp::gpu::create_title_fence)>(device->table[36]);
+    constexpr auto kind = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    const larp::gpu::TitleQueueDesc desc{kind, 0, 0, 1};
+    const object::Iid queue_iid{__uuidof(ID3D12CommandQueue)};
+    const object::Iid allocator_iid{__uuidof(ID3D12CommandAllocator)};
+    const object::Iid list_iid{__uuidof(ID3D12GraphicsCommandList)};
+    const object::Iid fence_iid{__uuidof(ID3D12Fence)};
+
+    const object::Object* raw = nullptr;
+    if (create_queue(device, &desc, &queue_iid, &raw) != S_OK) return false;
+    const Ref producer(raw, release);
+    if (create_queue(device, &desc, &queue_iid, &raw) != S_OK) return false;
+    const Ref consumer(raw, release);
+    if (create_allocator(device, kind, &allocator_iid, &raw) != S_OK) return false;
+    const Ref allocator(raw, release);
+    if (create_list(device, 0, kind, allocator.get(), nullptr, &list_iid, &raw) != S_OK) return false;
+    const Ref list(raw, release);
+    if (create_fence(device, 0, 0, &fence_iid, &raw) != S_OK) return false;
+    const Ref dependency(raw, release);
+    if (create_fence(device, 0, 0, &fence_iid, &raw) != S_OK) return false;
+    const Ref done(raw, release);
+
+    namespace resource = larp::gpu::resource;
+    const auto create_heap = std::bit_cast<decltype(&resource::create_heap)>(device->table[28]);
+    const auto create_placed = std::bit_cast<decltype(&resource::create_placed)>(device->table[29]);
+    const auto create_committed = std::bit_cast<decltype(&resource::create_committed)>(device->table[27]);
+    constexpr D3D12_HEAP_PROPERTIES heap_properties{D3D12_HEAP_TYPE_UPLOAD, D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+                                                   D3D12_MEMORY_POOL_UNKNOWN, 1, 1};
+    constexpr D3D12_HEAP_DESC heap_desc{131072, heap_properties, 0, D3D12_HEAP_FLAG_NONE};
+    const object::Iid heap_iid{__uuidof(ID3D12Heap)};
+    const object::Iid res_iid{__uuidof(ID3D12Resource)};
+    resource::ResourceDesc buffer_desc{};
+    buffer_desc.dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    buffer_desc.width = 16;
+
+    if (create_heap(device, &heap_desc, &heap_iid, &raw) != S_OK) return false;
+    Ref heap(raw, release);
+    if (create_placed(device, heap.get(), 1, &buffer_desc, 0, nullptr, &res_iid, &raw) != E_INVALIDARG ||
+        create_placed(device, heap.get(), 65536, &buffer_desc, 0, nullptr, &res_iid, &raw) != S_OK) return false;
+    Ref placed(raw, release);
+    heap.reset();
+    if (create_committed(device, &heap_properties, 0, &buffer_desc, 0, nullptr, &res_iid, &raw) != S_OK) return false;
+    const Ref committed(raw, release);
+    using Map = HRESULT (WINAPI*)(const object::Object*, UINT, const D3D12_RANGE*, void**);
+    const auto map = std::bit_cast<Map>(placed->table[8]);
+    void* placed_data = nullptr;
+    void* committed_data = nullptr;
+    if (map(placed.get(), 0, nullptr, &placed_data) != S_OK || !placed_data ||
+        map(committed.get(), 0, nullptr, &committed_data) != S_OK || !committed_data) return false;
+
+    std::array<UINT64, 2> source{19, 21}, dest{}, zero{};
+    const std::array<UINT64, 2> buffer_contents{100, 200};
+    if (std::memcmp(placed_data, zero.data(), sizeof(zero)) != 0 ||
+        std::memcmp(committed_data, zero.data(), sizeof(zero)) != 0) return false;
+    std::memcpy(placed_data, buffer_contents.data(), sizeof(buffer_contents));
+    LONG64 gate = 0;
+    if (create_fence(device, 0, 0, &fence_iid, &raw) != S_OK) return false;
+    const Ref before_gate_ref(raw, release);
+    auto& before_gate = *larp::gpu::title_fence(before_gate_ref.get());
+    if (newer) {
+        const auto upload = std::bit_cast<unsigned char* (WINAPI*)(const object::Object*, UINT, UINT)>(list->table[148]);
+        auto* allocation = upload(list.get(), static_cast<UINT>(sizeof(source)), 64);
+        if (!allocation || reinterpret_cast<UINT_PTR>(allocation) % 64 != 0) return false;
+        std::memcpy(allocation, source.data(), sizeof(source));
+        raw = reinterpret_cast<const object::Object*>(allocation);
+    } else {
+        raw = reinterpret_cast<const object::Object*>(source.data());
+    }
+
+    const auto write_slot = newer ? 72u : 70u;
+    const auto wait_slot = newer ? 74u : 72u;
+    const auto copy_slot = newer ? 62u : 60u;
+    const auto write = std::bit_cast<void (WINAPI*)(const object::Object*, UINT64, UINT64, UINT, UINT)>(list->table[write_slot]);
+    const auto memory_wait = std::bit_cast<void (WINAPI*)(const object::Object*, UINT64, UINT, UINT64)>(list->table[wait_slot]);
+    const auto copy = std::bit_cast<void (WINAPI*)(const object::Object*, UINT64, UINT64, UINT64, UINT)>(list->table[copy_slot]);
+    const auto close = std::bit_cast<HRESULT (WINAPI*)(const object::Object*)>(list->table[9]);
+    const auto reset = std::bit_cast<HRESULT (WINAPI*)(
+        const object::Object*, const object::Object*, const object::Object*)>(list->table[10]);
+
+    write(list.get(), before_gate.value_address(), 3, 0, 0);
+    memory_wait(list.get(), reinterpret_cast<UINT64>(&gate), 3, 41);
+    copy(list.get(), reinterpret_cast<UINT64>(dest.data()), reinterpret_cast<UINT64>(raw), sizeof(source), 0);
+    const auto copy_buffer = std::bit_cast<void (WINAPI*)(
+        const object::Object*, const object::Object*, UINT64, const object::Object*, UINT64, UINT64)>(list->table[15]);
+    copy_buffer(list.get(), committed.get(), 0, placed.get(), 0, sizeof(buffer_contents));
+    placed.reset();
+    if (close(list.get()) != S_OK) return false;
+
+    using QueueFence = HRESULT (WINAPI*)(const object::Object*, const object::Object*, UINT64);
+    const auto signal = std::bit_cast<QueueFence>(producer->table[newer ? 16 : 14]);
+    const auto wait = std::bit_cast<QueueFence>(consumer->table[newer ? 17 : 15]);
+    const auto execute = std::bit_cast<void (WINAPI*)(const object::Object*, UINT, const object::Object* const*)>(
+        consumer->table[10]);
+    const auto* recorded = list.get();
+    if (wait(consumer.get(), dependency.get(), 1) != S_OK) return false;
+    execute(consumer.get(), 1, &recorded);
+    if (signal(consumer.get(), done.get(), 2) != S_OK ||
+        reset(list.get(), allocator.get(), nullptr) != S_OK || before_gate.completed_value() != 0 || dest[0] != 0) return false;
+    if (signal(producer.get(), dependency.get(), 1) != S_OK || before_gate.completed_value() != 3 || dest[0] != 0 ||
+        larp::gpu::title_fence(done.get())->completed_value() != 0) return false;
+    const HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!event) return false;
+    auto& completed = *larp::gpu::title_fence(done.get());
+    const auto registered = completed.set_event_on_completion(2, event);
+    InterlockedExchange64(&gate, 41);
+    const auto woke = WaitForSingleObject(event, 5000);
+    // On a failed wait, synchronize with the worker before stack memory
+    // and the registered event go away.
+    larp::gpu::drain_title_queues();
+    CloseHandle(event);
+    return registered == S_OK && woke == WAIT_OBJECT_0 && dest == source && completed.completed_value() == 2 &&
+           std::memcmp(committed_data, buffer_contents.data(), sizeof(buffer_contents)) == 0;
 }
 
 bool check_title_fence() {
@@ -567,6 +703,10 @@ int main() {
         std::fputs("FAIL: title frame pacing and allocator ABI\n", stderr);
         return 1;
     }
+    if (!check_title_queue(false) || !check_title_queue(true)) {
+        std::fputs("FAIL: title queues and command-list memory operations\n", stderr);
+        return 1;
+    }
     if (!check_title_fence()) {
         std::fputs("FAIL: title fence notifications\n", stderr);
         return 1;
@@ -579,5 +719,5 @@ int main() {
         std::fputs("FAIL: D3D12 debug validation\n", stderr);
         return 1;
     }
-    std::puts("PASS: D3D12 host creation, buffer copy, dynamic descriptor slots, barrier layouts, graphics region ranges, card memory budgeting, texture placement, rendered texture readback, fence notifications, and title device, DXGI, root signature, and fence ABI, frame pacing, title allocators, and resource footprints");
+    std::puts("PASS: D3D12 host and title GPU smoke checks");
 }

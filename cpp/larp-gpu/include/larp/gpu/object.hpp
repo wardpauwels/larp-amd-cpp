@@ -7,6 +7,7 @@
 #include <bit>
 #include <cstddef>
 #include <span>
+#include <utility>
 
 namespace larp::gpu::object {
 
@@ -37,6 +38,25 @@ void clear_private_data(const Object* object);
 HRESULT answer(const Object* found, const Object** out);
 bool is(const Iid* iid, std::span<const Iid> known);
 void initialize_table(std::span<Method> table, bool d3d12_object = true);
+
+class Retained {
+public:
+    Retained() = default;
+    explicit Retained(const Object* value) : value_(value) { if (value_) add_ref(value_); }
+    Retained(const Retained&) = delete;
+    Retained& operator=(const Retained&) = delete;
+    Retained(Retained&& other) noexcept : value_(std::exchange(other.value_, nullptr)) {}
+    Retained& operator=(Retained&& other) noexcept {
+        std::swap(value_, other.value_);
+        return *this;
+    }
+    ~Retained() {
+        if (value_) std::bit_cast<decltype(&release)>(value_->table[2])(value_);
+    }
+
+private:
+    const Object* value_ = nullptr;
+};
 
 template<class T>
 Method method(T operand) {

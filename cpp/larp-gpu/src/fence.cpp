@@ -1,8 +1,11 @@
 #include <larp/gpu/fence.hpp>
 
 #include <larp/gpu/device.hpp>
+#include <larp/gpu/queue.hpp>
 
 #include <d3d12.h>
+#include <map>
+#include <memory>
 #include <new>
 
 namespace larp::gpu {
@@ -71,6 +74,9 @@ struct FenceObject {
 
 static_assert(offsetof(FenceObject, object) == 0);
 
+std::mutex fence_addresses_mutex;
+std::map<UINT64, TitleFence*> fence_addresses;
+
 FenceObject& fence_object(const Object* object) {
     return *reinterpret_cast<FenceObject*>(const_cast<Object*>(object));
 }
@@ -83,7 +89,12 @@ UINT WINAPI release(const Object* self) {
     const auto previous = object::drop_reference(self);
     if (previous == 1) {
         object::clear_private_data(self);
-        delete &fence_object(self);
+        auto& dying = fence_object(self);
+        {
+            std::scoped_lock lock(fence_addresses_mutex);
+            fence_addresses.erase(dying.fence.value_address());
+        }
+        delete &dying;
     }
     return previous == 0 ? 0 : previous - 1;
 }
@@ -101,7 +112,7 @@ HRESULT WINAPI set_event_on_completion(const Object* self, UINT64 value, HANDLE 
 }
 
 HRESULT WINAPI signal(const Object* self, UINT64 value) {
-    fence_object(self).fence.set(value);
+    signal_title_fence(fence_object(self).fence, value);
     return S_OK;
 }
 
@@ -125,16 +136,42 @@ const auto functions = [] {
 
 } // namespace
 
+std::optional<UINT64> read_fence_address(UINT64 address) {
+    std::scoped_lock lock(fence_addresses_mutex);
+    const auto found = fence_addresses.find(address);
+    if (found == fence_addresses.end()) return std::nullopt;
+    return found->second->completed_value();
+}
+
+bool write_fence_address(UINT64 address, UINT64 value, UINT bytes) {
+    std::scoped_lock lock(fence_addresses_mutex);
+    const auto found = fence_addresses.find(address);
+    if (found == fence_addresses.end()) return false;
+    auto& fence = *found->second;
+    if (bytes == 4) value = (fence.completed_value() & 0xffff'ffff'0000'0000ull) | static_cast<UINT>(value);
+    fence.set(value);
+    return true;
+}
+
+TitleFence* title_fence(const Object* fence) {
+    return fence && fence->table == functions.data() ? &fence_object(fence).fence : nullptr;
+}
+
 HRESULT WINAPI create_title_fence(const Object*, UINT64 initial, UINT flags, const Iid* iid, const Object** out) {
     if (!object::is(iid, supported)) return object::answer(nullptr, out);
     if (!out) return S_FALSE;
 
-    auto* created = new (std::nothrow) FenceObject{{functions.data()}, {initial, flags}};
-    if (!created) {
+    try {
+        auto created = std::unique_ptr<FenceObject>(new FenceObject{{functions.data()}, {initial, flags}});
+        {
+            std::scoped_lock lock(fence_addresses_mutex);
+            fence_addresses.emplace(created->fence.value_address(), &created->fence);
+        }
+        return object::answer(&created.release()->object, out);
+    } catch (const std::bad_alloc&) {
         *out = nullptr;
         return E_OUTOFMEMORY;
     }
-    return object::answer(&created->object, out);
 }
 
 } // namespace larp::gpu
