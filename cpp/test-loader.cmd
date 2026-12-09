@@ -34,7 +34,12 @@ if not "%~1"=="" (
     call :compare "      prepare on damaged title copies" title-fuzz --fuzz %SEED% 12 "%~f1" || exit /b 1
 )
 call :compare "[4/10] prepare on 6,000 damaged copies (seed %SEED%)" fuzz --fuzz %SEED% 1000 %FILES% || exit /b 1
-call :compare "[5/10] function_ends, data search, move_data on mapped DLLs" map --map %SEED% 40 "%S%\kernel32.dll" "%S%\KernelBase.dll" "%S%\ntdll.dll" "%S%\user32.dll" "%S%\d3d12.dll" || exit /b 1
+rem Load copies under new names so move_data cannot touch system DLLs already
+rem loaded in either dump process.
+for %%d in (kernel32.dll KernelBase.dll ntdll.dll user32.dll d3d12.dll) do (
+    copy /b "%S%\%%d" "%WORK%\probe-%%d" >nul || exit /b 1
+)
+call :compare "[5/10] function_ends, data search, move_data on mapped DLL copies" map --map %SEED% 40 "%WORK%\probe-kernel32.dll" "%WORK%\probe-KernelBase.dll" "%WORK%\probe-ntdll.dll" "%WORK%\probe-user32.dll" "%WORK%\probe-d3d12.dll" || exit /b 1
 call :compare "[6/10] console instructions, 40,000 generated" emulate --emulate %SEED% 40000 || exit /b 1
 call :compare "[7/10] detour, replace, patch, call_site, call_stub" patch --patch || exit /b 1
 call :compare "[8/10] call-site matching" misc --misc %SEED% 5000 || exit /b 1

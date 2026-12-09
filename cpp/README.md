@@ -117,7 +117,7 @@ Test: `cpp\test-loader.cmd [title-executable]` builds both `loader-dump` tools
 (`cpp/tools/loader-dump.cpp`, `crates/larp-loader/examples/loader-dump.rs`)
 and compares their output byte for byte. It covers `prepare` on real files and
 6,000 damaged copies; `function_ends`, the data search and `move_data` on
-System32 DLLs the OS maps (RVAs only, so ASLR does not matter); the console
+private copies of System32 DLLs mapped by Windows (using RVAs); the console
 instruction emulation (`clzero`, zeroing loop, `rdpru`, `rdpid`, `monitorx`,
 `mwaitx`, `clwb`, SSE4a) on 40,000 generated instructions and register sets;
 `detour`/`replace`/`patch`/`call_site`/`call_stub`/`near_data` on a page of
