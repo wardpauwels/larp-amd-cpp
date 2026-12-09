@@ -9,6 +9,7 @@
 #include <larp/gpu/title_resource.hpp>
 #include <larp/gpu/resource_layout.hpp>
 #include <larp/gpu/root.hpp>
+#include <larp/gpu/signature.hpp>
 
 #include <d3d12.h>
 #include <dxgi.h>
@@ -137,6 +138,7 @@ const auto functions = [] {
     table[29] = method(resource::create_placed);
     table[36] = method(create_title_fence);
     table[38] = method(resource::copyable_footprints);
+    table[41] = method(signature::create);
     table[48] = method(create_title_queue_x);
     table[57] = method(unknown_pipeline);
     table[61] = method(descriptors::create_sampler_x);

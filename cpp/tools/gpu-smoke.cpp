@@ -15,6 +15,7 @@
 #include <larp/gpu/resource.hpp>
 #include <larp/gpu/resource_layout.hpp>
 #include <larp/gpu/root.hpp>
+#include <larp/gpu/signature.hpp>
 #include <larp/gpu/slotfree.hpp>
 #include <larp/gpu/texheap.hpp>
 #include <larp/gpu/title_descriptor.hpp>
@@ -157,6 +158,30 @@ bool check_title_root_signature() {
     const bool match = saved.size() == blob->GetBufferSize() && std::memcmp(saved.data(), bytes, saved.size()) == 0;
     const auto release = std::bit_cast<UINT (WINAPI*)(const object::Object*)>(title_root->table[2]);
     return release(title_root) == 0 && match;
+}
+
+bool check_title_command_signature() {
+    namespace object = larp::gpu::object;
+    namespace signature = larp::gpu::signature;
+
+    const auto* device = larp::gpu::device::title_device();
+    const auto create = std::bit_cast<decltype(&signature::create)>(device->table[41]);
+    const object::Iid iid{__uuidof(ID3D12CommandSignature)};
+    signature::Argument argument{D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT, 4, 2, 1};
+    const signature::Desc desc{20, 1, &argument, 0};
+    const signature::Desc invalid{20, 1, nullptr, 0};
+    if (create(device, &invalid, nullptr, &iid, nullptr) != E_INVALIDARG ||
+        create(device, &desc, nullptr, &iid, nullptr) != S_FALSE) return false;
+
+    const object::Object* title_signature = nullptr;
+    if (create(device, &desc, nullptr, &iid, &title_signature) != S_OK || !title_signature) return false;
+    const auto saved_argument = argument;
+    argument.fill(0);
+    const auto layout = signature::layout(title_signature);
+    const bool match = layout && layout->stride == 20 && layout->arguments.size() == 1 &&
+                       layout->arguments.front() == saved_argument;
+    const auto release = std::bit_cast<UINT (WINAPI*)(const object::Object*)>(title_signature->table[2]);
+    return release(title_signature) == 0 && match && !signature::layout(device);
 }
 
 bool check_title_frame_and_allocator() {
@@ -1185,8 +1210,9 @@ int main() {
         std::fputs("FAIL: graphics region ranges\n", stderr);
         return 1;
     }
-    if (!check_title_device() || !check_title_dxgi() || !check_title_root_signature()) {
-        std::fputs("FAIL: title device, DXGI, root signature, or fence ABI\n", stderr);
+    if (!check_title_device() || !check_title_dxgi() || !check_title_root_signature() ||
+        !check_title_command_signature()) {
+        std::fputs("FAIL: title device, DXGI, root signature, command signature, or fence ABI\n", stderr);
         return 1;
     }
     if (!check_title_resource_layouts()) {
