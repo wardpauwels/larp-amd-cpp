@@ -30,7 +30,7 @@ and entry points exercised by that check.
 | larp-loader | Ported image preparation, relocations and imports, TLS/thread handling, detours and crash support. | `cpp\test-loader.cmd` prints PASS: prepare, mapped-image search/move, console emulation, detours and thunk bytes match Rust. The optional title probe covers mapping, stub import binding and replay placement. Live title execution and crash reports remain unverified. [Details](#larp-loader) |
 | larp-game | Ported build identification, hook/mip/subrender tables, settings, SGD5, key-cap and PlayStation prompt redraws, GDI fonts and the hook (`install.cpp` places it through larp-loader). | `cpp\test-game.cmd` prints PASS (seed 424242): tables, SGD5, prompt redraws, font outlines and hook request handling match Rust byte for byte on generated cases. Real title files, `hook::install` on a real image and the title offsets remain unverified. [Details](#larp-game) |
 | larp-gpu | C++ crate pending. | The Rust D3D12 backend still provides graphics, presentation and GPU memory services. See the [GPU work](#gpu-work) below. |
-| larp-hle | Partial port. Registry, files, lifecycle, audio/DSP and several Xbox runtime APIs have C++ implementations. | The standalone synthetic fixture passes. GameInput, kernel overrides, XMem, DirectStorage, XG, media, sockets, saves and settings remain open. The D3D12 bridge also needs GPU definitions. [HLE status and codec results](larp-hle/STATUS.md) |
+| larp-hle | Partial port. Registry, files, lifecycle, audio/DSP and several Xbox runtime APIs have C++ implementations. | The standalone fixture covers APU PCM conversion, virtual-drive attributes, Sleep interception and concurrent XAsync result retrieval. Generated Opus silence and tone packets pass the documented tolerance. Title XMA, audio concurrency, XAsync cancellation and live GPU integration need coverage. [HLE status and codec results](larp-hle/STATUS.md) |
 | apps/larp | Partial executable supports config, PE/import-library and shader inspection, log bundles and NVIDIA profile handling. | `run`, `translate` and `census` are unavailable in the executable. Runtime linkage, title hooks and batch translation still need work. [App status and test coverage](apps/larp/README.md) |
 
 ### GPU work
@@ -48,11 +48,9 @@ areas:
 
 ### Cutover checklist
 
-- [ ] Restore a clean full C++ build. `cpp\build.cmd` now passes `/FS` for the
-  `larp-shader` and `larp-game` compiles; an older log recorded MSVC C1902 there,
-  which has not been rerun since. `apps/larp` still writes `larp-app.pdb` without
-  `/FS` (C1041). An isolated HLE build produced its archive and dump tool. The
-  full workspace build was not rerun for this snapshot.
+- [ ] Restore a clean full C++ build. The latest run stopped in
+  `larp-shader` with MSVC C1902 while compiling `sources.gen.cpp` with `/FS`.
+  An isolated HLE build produced its archive and dump tool.
 - [ ] Link the loader, HLE and GPU runtime into the application. Exercise
   title startup, import resolution and `census`, cache setup and title hooks,
   execution, shutdown and crash reporting.

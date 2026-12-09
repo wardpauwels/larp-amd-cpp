@@ -10,17 +10,27 @@ if "%~1"=="" (
 ) else (
     set "MANIFEST=%~f1"
 )
-if "%~2"=="" (
-    cargo run --quiet --release -p larp-hle --example hle-dump -- "%MANIFEST%" >cpp\out\hle-rust.txt || goto failed
-    cpp\out\hle-dump.exe "%MANIFEST%" >cpp\out\hle-cpp.txt || goto failed
-) else (
-    cargo run --quiet --release -p larp-hle --example hle-dump -- "%MANIFEST%" "%~f2" >cpp\out\hle-rust.txt || goto failed
-    cpp\out\hle-dump.exe "%MANIFEST%" "%~f2" >cpp\out\hle-cpp.txt || goto failed
+set "FEATURES="
+if "%LARP_DIAGNOSTICS%"=="1" set "FEATURES=--features larp-hle/diagnostics"
+set "PACKET=%~f2"
+if not defined PACKET (
+    call :compare || goto failed
+    cpp\out\hle-dump.exe --write-opus-tone cpp\out\hle-tone.packet || goto failed
+    set "PACKET=cpp\out\hle-tone.packet"
 )
-fc /b cpp\out\hle-rust.txt cpp\out\hle-cpp.txt || goto failed
+call :compare || goto failed
 echo PASS
 popd
 exit /b 0
+
+:compare
+set "PACKET_ARG="
+if defined PACKET set PACKET_ARG="%PACKET%"
+cargo run --quiet --release -p larp-hle --example hle-dump %FEATURES% -- "%MANIFEST%" %PACKET_ARG% >cpp\out\hle-rust.txt || exit /b 1
+cpp\out\hle-dump.exe "%MANIFEST%" %PACKET_ARG% >cpp\out\hle-cpp.txt || exit /b 1
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\compare-hle.ps1" cpp\out\hle-rust.txt cpp\out\hle-cpp.txt
+exit /b %errorlevel%
+
 :failed
 echo FAIL
 popd
