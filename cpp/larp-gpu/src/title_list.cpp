@@ -85,6 +85,29 @@ static_assert(offsetof(TitleList, kind) == 0x10);
 static_assert(offsetof(TitleList, put) == 0x18);
 static_assert(offsetof(TitleList, mutex) > 0x564);
 
+struct OpenNativeList {
+    Microsoft::WRL::ComPtr<ID3D12CommandAllocator> allocator;
+    Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList7> list;
+};
+
+std::expected<OpenNativeList, HRESULT> open_native_list(ID3D12Device& device) {
+    constexpr auto type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    OpenNativeList command;
+    auto hr = device.CreateCommandAllocator(type, IID_PPV_ARGS(command.allocator.GetAddressOf()));
+    if (FAILED(hr)) return std::unexpected(hr);
+    auto list = create_closed_list(device, type);
+    if (!list) return std::unexpected(list.error());
+    command.list = std::move(*list);
+    hr = command.list->Reset(command.allocator.Get(), nullptr);
+    if (FAILED(hr)) return std::unexpected(hr);
+    return command;
+}
+
+HRESULT finish_native_list(const Host& host, ID3D12GraphicsCommandList7& list) {
+    const auto hr = list.Close();
+    return FAILED(hr) ? hr : submit_host_list(host.direct, list);
+}
+
 TitleList& list(const Object* self) {
     return *reinterpret_cast<TitleList*>(const_cast<Object*>(self));
 }
@@ -163,12 +186,166 @@ void WINAPI copy_resource(const Object* self, const Object* dest, const Object* 
     if (to && from) {
         copy_buffer_region(self, dest, 0, source, 0, (std::min)(to->size, from->size));
     } else if (dest && source && dest != source && !to && !from) {
-        record(self, TextureCopy{dest, source, object::Retained(dest), object::Retained(source)});
+        record(self, TextureCopy{dest, source, object::Retained(dest), object::Retained(source), std::nullopt});
     }
 }
 
 void WINAPI copy_resource_x(const Object* self, const Object* dest, const Object* source, UINT) {
     copy_resource(self, dest, source);
+}
+
+void WINAPI copy_texture_region(const Object* self, const D3D12_TEXTURE_COPY_LOCATION* to, UINT x, UINT y, UINT z,
+                                const D3D12_TEXTURE_COPY_LOCATION* from, const D3D12_BOX* box) {
+    if (!to || !from || !to->pResource || !from->pResource ||
+        to->Type != D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX ||
+        from->Type != D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX) return;
+    if (to->pResource == from->pResource && to->SubresourceIndex == from->SubresourceIndex) return;
+    const auto* dest = reinterpret_cast<const Object*>(to->pResource);
+    const auto* source = reinterpret_cast<const Object*>(from->pResource);
+    const TextureRegion region{to->SubresourceIndex, from->SubresourceIndex, {x, y, z},
+                               box ? std::optional(*box) : std::nullopt};
+    record(self, TextureCopy{dest, source, object::Retained(dest), object::Retained(source), region});
+}
+
+void WINAPI copy_texture_region_x(const Object* self, const D3D12_TEXTURE_COPY_LOCATION* to, UINT x, UINT y, UINT z,
+                                  const D3D12_TEXTURE_COPY_LOCATION* from, const D3D12_BOX* box, UINT) {
+    copy_texture_region(self, to, x, y, z, from, box);
+}
+
+constexpr D3D12_GLOBAL_BARRIER full_barrier{
+    D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_ACCESS_COMMON, D3D12_BARRIER_ACCESS_COMMON,
+};
+
+void take_global(TitleBarriers& batch, D3D12_GLOBAL_BARRIER barrier) {
+    constexpr UINT sync_image = 0x1 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40 | 0x80 | 0x200 | 0x400 | 0x800 | 0x1000;
+    constexpr UINT access_image = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40 | 0x80 | 0x200 |
+                                  0x400 | 0x800 | 0x1000 | 0x2000 | 0x10000;
+    const auto known_access = [](UINT access) {
+        return access == D3D12_BARRIER_ACCESS_NO_ACCESS || (access & ~access_image) == 0;
+    };
+    if (((barrier.SyncBefore | barrier.SyncAfter) & ~sync_image) ||
+        !known_access(barrier.AccessBefore) || !known_access(barrier.AccessAfter)) {
+        batch.globals.push_back(full_barrier);
+        return;
+    }
+    if (!barrier.SyncBefore || !barrier.SyncAfter) return;
+    if (barrier.SyncAfter & D3D12_BARRIER_SYNC_EXECUTE_INDIRECT) barrier.SyncAfter |= D3D12_BARRIER_SYNC_COMPUTE_SHADING;
+    if (barrier.AccessAfter & D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT) barrier.AccessAfter |= D3D12_BARRIER_ACCESS_SHADER_RESOURCE;
+
+    constexpr std::array<UINT, 5> image_layouts{
+        0x80 | 0x400 | 0x800 | 0x10, 0x80 | 0x800 | 0x40 | 0x2000 | 0x10000,
+        0x8, 0x20 | 0x40, 0x1000,
+    };
+    UINT texture_access = 0;
+    for (const auto layout : image_layouts) texture_access |= layout;
+    texture_access &= barrier.AccessBefore | barrier.AccessAfter;
+    const bool any_access = barrier.AccessBefore == D3D12_BARRIER_ACCESS_COMMON ||
+                            barrier.AccessAfter == D3D12_BARRIER_ACCESS_COMMON;
+    const bool no_access = barrier.AccessBefore == D3D12_BARRIER_ACCESS_NO_ACCESS ||
+                           barrier.AccessAfter == D3D12_BARRIER_ACCESS_NO_ACCESS;
+    const bool compatible = any_access ? barrier.AccessAfter == D3D12_BARRIER_ACCESS_COMMON :
+        std::any_of(image_layouts.begin(), image_layouts.end(), [&](UINT value) { return (texture_access & ~value) == 0; });
+    if (no_access || !compatible) barrier.AccessBefore = barrier.AccessAfter = D3D12_BARRIER_ACCESS_COMMON;
+    batch.globals.push_back(barrier);
+}
+
+void take_texture(TitleBarriers& batch, D3D12_TEXTURE_BARRIER barrier, const Object* resource) {
+    if (!resource) return;
+    barrier.pResource = nullptr;
+    batch.textures.push_back({barrier, resource, object::Retained(resource)});
+}
+
+void barrier_record_failed(const Object* self) {
+    auto& recording = list(self);
+    std::scoped_lock lock(recording.mutex);
+    recording.record_status = E_OUTOFMEMORY;
+}
+
+void WINAPI barrier_groups(const Object* self, UINT count, const D3D12_BARRIER_GROUP* groups) {
+    if (count == 0) return;
+    try {
+        TitleBarriers batch;
+        if (!groups || count > 256) batch.globals.push_back(full_barrier);
+        else {
+            for (UINT index = 0; index < count; ++index) {
+                const auto& group = groups[index];
+                if (group.NumBarriers == 0 || group.NumBarriers > 1024) {
+                    batch.globals.push_back(full_barrier);
+                } else if (group.Type == D3D12_BARRIER_TYPE_BUFFER && group.pBufferBarriers) {
+                    for (UINT item = 0; item < group.NumBarriers; ++item) {
+                        const auto& b = group.pBufferBarriers[item];
+                        take_global(batch, {b.SyncBefore, b.SyncAfter, b.AccessBefore, b.AccessAfter});
+                    }
+                } else if (group.Type == D3D12_BARRIER_TYPE_TEXTURE && group.pTextureBarriers) {
+                    for (UINT item = 0; item < group.NumBarriers; ++item) {
+                        const auto& b = group.pTextureBarriers[item];
+                        take_texture(batch, b, reinterpret_cast<const Object*>(b.pResource));
+                    }
+                } else {
+                    batch.globals.push_back(full_barrier);
+                }
+            }
+        }
+        if (!batch.globals.empty() || !batch.textures.empty()) record(self, std::move(batch));
+    } catch (const std::bad_alloc&) {
+        barrier_record_failed(self);
+    }
+}
+
+UINT WINAPI legacy_barriers(const Object* self, UINT count, const D3D12_RESOURCE_BARRIER* barriers) {
+    if (!barriers) return 0;
+    try {
+        TitleBarriers batch;
+        for (UINT index = 0; index < count; ++index) {
+            const auto& entry = barriers[index];
+            if (entry.Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION) {
+                if (entry.Flags & D3D12_RESOURCE_BARRIER_FLAG_BEGIN_ONLY) continue;
+                const auto& b = entry.Transition;
+                const auto* resource = reinterpret_cast<const Object*>(b.pResource);
+                if (resource::buffer_bytes(resource)) batch.globals.push_back(full_barrier);
+                else {
+                    take_texture(batch, {D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_SYNC_ALL,
+                        D3D12_BARRIER_ACCESS_COMMON, D3D12_BARRIER_ACCESS_COMMON,
+                        legacy_texture_layout(b.StateBefore), legacy_texture_layout(b.StateAfter), nullptr,
+                        {b.Subresource, 0, 0, 0, 0, 0}, D3D12_TEXTURE_BARRIER_FLAG_NONE}, resource);
+                }
+            } else if (entry.Type == D3D12_RESOURCE_BARRIER_TYPE_UAV ||
+                       entry.Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING) {
+                batch.globals.push_back(full_barrier);
+            }
+        }
+        if (!batch.globals.empty() || !batch.textures.empty()) record(self, std::move(batch));
+    } catch (const std::bad_alloc&) {
+        barrier_record_failed(self);
+    }
+    return 0;
+}
+
+void record_clear(const Object* self, UINT64 handle, UINT count, const D3D12_RECT* rects, bool depth_view,
+                  const float* color, UINT flags, float depth, UINT8 stencil) {
+    const auto view = descriptors::target_view(handle, depth_view);
+    if (!view || !view->resource) return;
+    try {
+        TitleClear clear{*view, object::Retained(view->resource), {}};
+        if (rects) clear.rects.assign(rects, rects + count);
+        if (color) std::copy_n(color, clear.color.size(), clear.color.begin());
+        clear.flags = flags;
+        clear.depth = depth;
+        clear.stencil = stencil;
+        clear.depth_view = depth_view;
+        record(self, std::move(clear));
+    } catch (const std::bad_alloc&) {
+        barrier_record_failed(self);
+    }
+}
+
+void WINAPI clear_rtv(const Object* self, UINT64 handle, const float* color, UINT count, const D3D12_RECT* rects) {
+    if (color) record_clear(self, handle, count, rects, false, color, 0, 0, 0);
+}
+
+void WINAPI clear_dsv(const Object* self, UINT64 handle, UINT flags, float depth, UINT8 stencil,
+                      UINT count, const D3D12_RECT* rects) {
+    if (flags & 3u) record_clear(self, handle, count, rects, true, nullptr, flags & 3u, depth, stencil);
 }
 
 void WINAPI write32(const Object* self, UINT64 address, UINT value, UINT, UINT) {
@@ -217,15 +394,23 @@ const auto make_functions = [](bool newer) {
     set(9, method(close));
     set(10, method(reset));
     set(15, method(copy_buffer_region));
+    set(16, method(copy_texture_region));
     set(17, method(copy_resource));
+    set(26, method(legacy_barriers));
+    set(51, method(clear_dsv));
+    set(52, method(clear_rtv));
     set(60, method(copy_memory));
+    set(83, method(copy_texture_region_x));
     set(84, method(copy_resource_x));
     set(69, method(write32));
     set(70, method(write64));
     set(71, method(wait_value<false>));
     set(72, method(wait_value<true>));
     set(137, method(reset_x));
-    if (newer) table[148] = method(allocate_upload);
+    if (newer) {
+        table[146] = method(barrier_groups);
+        table[148] = method(allocate_upload);
+    }
     return table;
 };
 
@@ -267,48 +452,203 @@ HRESULT TextureCopy::run() const {
     auto& src = *(*from)->texture.Get();
     const auto a = dst.GetDesc();
     const auto b = src.GetDesc();
-    if (resource::format_family(a.Format) != resource::format_family(b.Format) ||
-        a.Dimension != b.Dimension || a.Width != b.Width || a.Height != b.Height ||
-        a.DepthOrArraySize != b.DepthOrArraySize || a.MipLevels != b.MipLevels ||
+    if (resource::format_family(a.Format) != resource::format_family(b.Format) || a.Dimension != b.Dimension ||
         a.SampleDesc.Count != b.SampleDesc.Count || a.SampleDesc.Quality != b.SampleDesc.Quality) {
         return E_INVALIDARG;
     }
-
-    auto& device = *(*host)->device.Get();
-    using Microsoft::WRL::ComPtr;
-    constexpr auto type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-    ComPtr<ID3D12CommandAllocator> allocator;
-    auto hr = device.CreateCommandAllocator(type, IID_PPV_ARGS(allocator.GetAddressOf()));
-    if (FAILED(hr)) return hr;
-    const auto made = create_closed_list(device, type);
-    if (!made) return made.error();
-    auto& list = *made->Get();
-    hr = list.Reset(allocator.Get(), nullptr);
-    if (FAILED(hr)) return hr;
-
-    constexpr D3D12_BARRIER_SUBRESOURCE_RANGE whole{(std::numeric_limits<UINT>::max)(), 0, 0, 0, 0, 0};
-    std::array<D3D12_TEXTURE_BARRIER, 2> before{}, after{};
-    UINT count = 0;
-    const auto bracket = [&](resource::HostTitleTexture& texture, D3D12_BARRIER_ACCESS access) {
-        if (texture_layout_holds(texture.layout, access)) return;
-        const auto barriers = bracket_texture(*texture.texture.Get(), whole, texture.layout, access);
-        before[count] = barriers[0];
-        after[count] = barriers[1];
-        ++count;
+    const auto dimensions = [](const D3D12_RESOURCE_DESC& desc, const std::array<UINT, 3>& shape, UINT index)
+        -> std::optional<std::array<UINT64, 3>> {
+        if (index >= UINT64{shape[0]} * shape[1] * shape[2]) return std::nullopt;
+        const auto mip = index % shape[0];
+        return std::array<UINT64, 3>{
+            (std::max)(UINT64{1}, desc.Width >> mip), (std::max)(UINT64{1}, UINT64{desc.Height} >> mip),
+            desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D
+                ? (std::max)(UINT64{1}, UINT64{desc.DepthOrArraySize} >> mip) : 1,
+        };
     };
-    bracket(**from, D3D12_BARRIER_ACCESS_COPY_SOURCE);
-    bracket(**to, D3D12_BARRIER_ACCESS_COPY_DEST);
+    if (region) {
+        const auto dst_size = dimensions(a, (*to)->shape, region->dest_subresource);
+        const auto src_size = dimensions(b, (*from)->shape, region->source_subresource);
+        if (!dst_size || !src_size) return E_INVALIDARG;
+        auto copied = *src_size;
+        if (region->source_box) {
+            const auto& box = *region->source_box;
+            const std::array lower{box.left, box.top, box.front};
+            const std::array upper{box.right, box.bottom, box.back};
+            for (std::size_t axis = 0; axis < copied.size(); ++axis) {
+                if (upper[axis] <= lower[axis] || upper[axis] > (*src_size)[axis]) return E_INVALIDARG;
+                copied[axis] = upper[axis] - lower[axis];
+            }
+        }
+        for (std::size_t axis = 0; axis < copied.size(); ++axis) {
+            if (UINT64{region->dest_origin[axis]} + copied[axis] > (*dst_size)[axis]) return E_INVALIDARG;
+        }
+    } else if (a.Width != b.Width || a.Height != b.Height || a.DepthOrArraySize != b.DepthOrArraySize ||
+               a.MipLevels != b.MipLevels) {
+        return E_INVALIDARG;
+    }
+
+    const auto command = open_native_list(*(*host)->device.Get());
+    if (!command) return command.error();
+    auto& list = *command->list.Get();
+
+
+    std::vector<D3D12_TEXTURE_BARRIER> before, after;
+    const auto bracket = [&](resource::HostTitleTexture& texture, D3D12_BARRIER_ACCESS access,
+                             std::optional<UINT> index) {
+        const auto append = [&](const SubresourceLayout& entry) {
+            if (texture_layout_holds(entry.layout, access)) return;
+            const auto barriers = bracket_texture(*texture.texture.Get(), entry.range, entry.layout, access);
+            before.push_back(barriers[0]);
+            after.push_back(barriers[1]);
+        };
+        if (index) {
+            const auto current = texture.subresources.empty() ? texture.layout : texture.subresources[*index];
+            append({{*index, 0, 0, 0, 0, 0}, current});
+        } else {
+            for (const auto& entry : texture.layouts()) append(entry);
+        }
+    };
+    bracket(**from, D3D12_BARRIER_ACCESS_COPY_SOURCE, region ? std::optional(region->source_subresource) : std::nullopt);
+    bracket(**to, D3D12_BARRIER_ACCESS_COPY_DEST, region ? std::optional(region->dest_subresource) : std::nullopt);
     D3D12_BARRIER_GROUP group{};
     group.Type = D3D12_BARRIER_TYPE_TEXTURE;
-    group.NumBarriers = count;
+    group.NumBarriers = static_cast<UINT>(before.size());
     group.pTextureBarriers = before.data();
-    if (count) list.Barrier(1, &group);
-    list.CopyResource(&dst, &src);
+    if (!before.empty()) list.Barrier(1, &group);
+    if (region) {
+        D3D12_TEXTURE_COPY_LOCATION destination{};
+        destination.pResource = &dst;
+        destination.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        destination.SubresourceIndex = region->dest_subresource;
+        D3D12_TEXTURE_COPY_LOCATION source_location{};
+        source_location.pResource = &src;
+        source_location.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        source_location.SubresourceIndex = region->source_subresource;
+        const auto [x, y, z] = region->dest_origin;
+        const auto* box = region->source_box ? &*region->source_box : nullptr;
+        list.CopyTextureRegion(&destination, x, y, z, &source_location, box);
+    } else {
+        list.CopyResource(&dst, &src);
+    }
     group.pTextureBarriers = after.data();
-    if (count) list.Barrier(1, &group);
-    hr = list.Close();
+    if (!before.empty()) list.Barrier(1, &group);
+    return finish_native_list(**host, list);
+}
+
+HRESULT TitleBarriers::run() const {
+    const auto host = title_host();
+    if (!host) return host.error();
+    const auto command = open_native_list(*(*host)->device.Get());
+    if (!command) return command.error();
+    auto& list = *command->list.Get();
+
+    std::vector<D3D12_TEXTURE_BARRIER> native;
+    std::vector<resource::HostTitleTexture*> copies;
+    native.reserve(textures.size());
+    copies.reserve(textures.size());
+    for (const auto& entry : textures) {
+        const auto copy = resource::host_texture(entry.resource);
+        if (!copy) continue;
+        auto& texture = **copy;
+        auto barrier = entry.barrier;
+        const auto translated_before = translate_texture_barrier_side(
+            static_cast<UINT>(barrier.LayoutBefore), barrier.AccessBefore, barrier.SyncBefore, texture.depth_unordered);
+        const auto translated_after = translate_texture_barrier_side(
+            static_cast<UINT>(barrier.LayoutAfter), barrier.AccessAfter, barrier.SyncAfter, texture.depth_unordered);
+        barrier.pResource = texture.texture.Get();
+        barrier.LayoutBefore = translated_before.layout;
+        barrier.LayoutAfter = translated_after.layout;
+        barrier.AccessBefore = translated_before.access;
+        barrier.AccessAfter = translated_after.access;
+        barrier.SyncBefore = translated_before.sync;
+        barrier.SyncAfter = translated_after.sync;
+        const auto range = barrier.Subresources;
+        if (range.NumMipLevels != 0 || range.IndexOrFirstMipLevel != D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES) {
+            // Reserve before executing the GPU work. After submission the
+            // tracked layout change can be applied without an allocation.
+            texture.subresources.reserve(
+                static_cast<std::size_t>(texture.shape[0]) * texture.shape[1] * texture.shape[2]);
+        }
+        native.push_back(barrier);
+        copies.push_back(&texture);
+    }
+    std::array<D3D12_BARRIER_GROUP, 2> groups{};
+    UINT count = 0;
+    if (!globals.empty()) {
+        auto& group = groups[count++];
+        group.Type = D3D12_BARRIER_TYPE_GLOBAL;
+        group.NumBarriers = static_cast<UINT>(globals.size());
+        group.pGlobalBarriers = globals.data();
+    }
+    if (!native.empty()) {
+        auto& group = groups[count++];
+        group.Type = D3D12_BARRIER_TYPE_TEXTURE;
+        group.NumBarriers = static_cast<UINT>(native.size());
+        group.pTextureBarriers = native.data();
+    }
+    if (count == 0) return S_OK;
+    list.Barrier(count, groups.data());
+    const auto hr = finish_native_list(**host, list);
+    if (SUCCEEDED(hr)) {
+        for (std::size_t index = 0; index < native.size(); ++index) {
+            copies[index]->stated(native[index].Subresources, native[index].LayoutAfter);
+        }
+    }
+    return hr;
+}
+
+HRESULT TitleClear::run() const {
+    const auto host = title_host();
+    if (!host) return host.error();
+    const auto texture = resource::host_texture(view.resource);
+    if (!texture) return texture.error();
+    auto& device = *(*host)->device.Get();
+    auto* target = (*texture)->texture.Get();
+    using Microsoft::WRL::ComPtr;
+
+    const auto heap_type = depth_view ? D3D12_DESCRIPTOR_HEAP_TYPE_DSV : D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+    const D3D12_DESCRIPTOR_HEAP_DESC desc{heap_type, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+    ComPtr<ID3D12DescriptorHeap> heap;
+    auto hr = device.CreateDescriptorHeap(&desc, IID_PPV_ARGS(heap.GetAddressOf()));
     if (FAILED(hr)) return hr;
-    return submit_host_list((*host)->direct, list);
+    const auto handle = heap->GetCPUDescriptorHandleForHeapStart();
+
+    const auto command = open_native_list(device);
+    if (!command) return command.error();
+    auto& list = *command->list.Get();
+
+    const auto host_format = [&](DXGI_FORMAT format) {
+        const auto pc = format >= 118 && format <= 120 ? static_cast<DXGI_FORMAT>(format - 73) : format;
+        const auto actual = target->GetDesc().Format;
+        return resource::format_family(pc) == resource::format_family(actual) ? pc : (*texture)->view_format;
+    };
+    const auto count = static_cast<UINT>(rects.size());
+    const auto* bounds = count == 0 ? nullptr : rects.data();
+    if (depth_view) {
+        D3D12_DEPTH_STENCIL_VIEW_DESC depth_desc{};
+        if (view.described) {
+            static_assert(sizeof(depth_desc) == sizeof(view.desc));
+            std::memcpy(&depth_desc, view.desc.data(), sizeof(depth_desc));
+            depth_desc.Format = host_format(depth_desc.Format);
+        } else {
+            depth_desc.Format = (*texture)->view_format;
+            depth_desc.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+        }
+        device.CreateDepthStencilView(target, &depth_desc, handle);
+        list.ClearDepthStencilView(handle, static_cast<D3D12_CLEAR_FLAGS>(flags), depth, stencil, count, bounds);
+    } else {
+        D3D12_RENDER_TARGET_VIEW_DESC color_desc{};
+        if (view.described) {
+            static_assert(sizeof(color_desc) == sizeof(view.desc));
+            std::memcpy(&color_desc, view.desc.data(), sizeof(color_desc));
+            color_desc.Format = host_format(color_desc.Format);
+        }
+        device.CreateRenderTargetView(target, view.described ? &color_desc : nullptr, handle);
+        list.ClearRenderTargetView(handle, color.data(), count, bounds);
+    }
+
+    return finish_native_list(**host, list);
 }
 
 bool MemoryWait::met() const {

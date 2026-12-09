@@ -4,6 +4,7 @@
 #include <larp/gpu/frame.hpp>
 #include <larp/gpu/list.hpp>
 #include <larp/gpu/queue.hpp>
+#include <larp/gpu/title_descriptor.hpp>
 #include <larp/gpu/title_list.hpp>
 #include <larp/gpu/title_resource.hpp>
 #include <larp/gpu/resource_layout.hpp>
@@ -55,11 +56,6 @@ HRESULT WINAPI query_interface(const Object* self, const Iid* iid, const Object*
 }
 
 UINT WINAPI node_count(const Object*) { return 1; }
-
-UINT WINAPI descriptor_increment(const Object*, UINT kind) {
-    constexpr std::array<UINT, 4> increment{32, 16, 128, 128};
-    return kind < increment.size() ? increment[kind] : 0;
-}
 
 HRESULT feature_levels(void* data) {
     FeatureLevels query{};
@@ -123,8 +119,13 @@ const auto functions = [] {
     table[9] = method(create_title_allocator);
     table[12] = method(create_title_list);
     table[13] = method(check_feature_support);
-    table[15] = method(descriptor_increment);
+    table[14] = method(descriptors::create_heap);
+    table[15] = method(descriptors::increment);
     table[16] = method(root::create);
+    table[20] = method(descriptors::create_rtv);
+    table[21] = method(descriptors::create_dsv);
+    table[23] = method(descriptors::copy);
+    table[24] = method(descriptors::copy_simple);
     table[25] = method(resource::allocation_info);
     table[26] = method(resource::custom_heap_properties);
     table[27] = method(resource::create_committed);

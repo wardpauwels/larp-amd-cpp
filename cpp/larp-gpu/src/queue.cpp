@@ -11,6 +11,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <cstdio>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -60,7 +61,17 @@ struct Submission {
                 } else if (const auto* copy = std::get_if<MemoryCopy>(&step)) {
                     copy->run();
                 } else {
-                    report_device_failure(std::get<TextureCopy>(step).run());
+                    try {
+                        if (const auto* texture = std::get_if<TextureCopy>(&step)) {
+                            report_device_failure(texture->run());
+                        } else if (const auto* barrier = std::get_if<TitleBarriers>(&step)) {
+                            report_device_failure(barrier->run());
+                        } else {
+                            report_device_failure(std::get<TitleClear>(step).run());
+                        }
+                    } catch (const std::bad_alloc&) {
+                        std::fputs("title queue: ran out of CPU memory preparing a D3D12 command\n", stderr);
+                    }
                 }
                 ++next_step;
                 moved = true;

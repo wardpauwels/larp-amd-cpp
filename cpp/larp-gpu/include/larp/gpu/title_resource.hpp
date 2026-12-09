@@ -2,6 +2,9 @@
 
 #include <larp/gpu/resource_layout.hpp>
 #include <larp/gpu/host.hpp>
+#include <larp/gpu/barriers.hpp>
+
+#include <vector>
 
 namespace larp::gpu::resource {
 
@@ -37,6 +40,14 @@ UINT format_family(UINT format);
 struct HostTitleTexture {
     Microsoft::WRL::ComPtr<ID3D12Resource> texture;
     D3D12_BARRIER_LAYOUT layout = D3D12_BARRIER_LAYOUT_COMMON;
+    std::array<UINT, 3> shape{};
+    std::vector<D3D12_BARRIER_LAYOUT> subresources;
+    bool depth_unordered = false;
+    DXGI_FORMAT view_format = DXGI_FORMAT_UNKNOWN;
+
+    // Layouts are read and advanced in title submission order.
+    [[nodiscard]] std::vector<SubresourceLayout> layouts() const;
+    void stated(D3D12_BARRIER_SUBRESOURCE_RANGE range, D3D12_BARRIER_LAYOUT after);
 };
 
 [[nodiscard]] std::expected<HostTitleTexture*, HRESULT> host_texture(const object::Object* resource);

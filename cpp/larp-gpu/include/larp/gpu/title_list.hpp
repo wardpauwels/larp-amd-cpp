@@ -1,8 +1,11 @@
 #pragma once
 
 #include <larp/gpu/object.hpp>
+#include <larp/gpu/title_descriptor.hpp>
+#include <d3d12.h>
 
 #include <memory>
+#include <optional>
 #include <variant>
 #include <vector>
 
@@ -33,15 +36,48 @@ struct MemoryWait {
     [[nodiscard]] bool met() const;
 };
 
+struct TextureRegion {
+    UINT dest_subresource;
+    UINT source_subresource;
+    std::array<UINT, 3> dest_origin;
+    std::optional<D3D12_BOX> source_box;
+};
+
 struct TextureCopy {
     const object::Object* dest;
     const object::Object* source;
     object::Retained dest_owner;
     object::Retained source_owner;
+    std::optional<TextureRegion> region;
     HRESULT run() const;
 };
 
-using ListStep = std::variant<MemoryCopy, MemoryWrite, MemoryWait, TextureCopy>;
+struct TitleTextureBarrier {
+    D3D12_TEXTURE_BARRIER barrier;
+    const object::Object* resource;
+    object::Retained lifetime;
+};
+
+struct TitleBarriers {
+    std::vector<D3D12_GLOBAL_BARRIER> globals;
+    std::vector<TitleTextureBarrier> textures;
+    HRESULT run() const;
+};
+
+struct TitleClear {
+    descriptors::TargetView view;
+    object::Retained lifetime;
+    std::vector<D3D12_RECT> rects;
+    std::array<float, 4> color{};
+    UINT flags = 0;
+    float depth = 0;
+    UINT8 stencil = 0;
+    bool depth_view = false;
+
+    HRESULT run() const;
+};
+
+using ListStep = std::variant<MemoryCopy, MemoryWrite, MemoryWait, TextureCopy, TitleBarriers, TitleClear>;
 using UploadBlocks = std::vector<std::unique_ptr<unsigned char[]>>;
 
 struct TitleRecording {

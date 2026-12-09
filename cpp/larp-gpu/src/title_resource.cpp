@@ -264,7 +264,18 @@ HRESULT make_host_texture(Resource& resource) {
         }
     }
     if (FAILED(created)) created = create({});
-    if (SUCCEEDED(created)) resource.host_texture.layout = layout;
+    if (SUCCEEDED(created)) {
+        auto& copy = resource.host_texture;
+        copy.layout = layout;
+        copy.depth_unordered = (resource.desc.flags & 6u) == 6u;
+        copy.view_format = static_cast<DXGI_FORMAT>(target_format(device, pc_format(resource.desc.format)));
+        const auto actual = copy.texture->GetDesc();
+        D3D12_FEATURE_DATA_FORMAT_INFO format{actual.Format};
+        const auto planes = SUCCEEDED(device.CheckFeatureSupport(D3D12_FEATURE_FORMAT_INFO, &format, sizeof(format)))
+            ? (std::max)(1u, static_cast<UINT>(format.PlaneCount)) : 1u;
+        copy.shape = {actual.MipLevels, actual.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D
+            ? 1u : static_cast<UINT>(actual.DepthOrArraySize), planes};
+    }
     return created;
 }
 
@@ -374,6 +385,36 @@ UINT format_family(UINT format) {
         if (format >= first && format <= last) return first;
     }
     return format;
+}
+
+std::vector<SubresourceLayout> HostTitleTexture::layouts() const {
+    constexpr D3D12_BARRIER_SUBRESOURCE_RANGE whole{D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, 0, 0, 0, 0, 0};
+    if (subresources.empty()) return {{whole, layout}};
+    std::vector<SubresourceLayout> result;
+    result.reserve(subresources.size());
+    for (UINT index = 0; index < subresources.size(); ++index) {
+        result.push_back({{index, 0, 0, 0, 0, 0}, subresources[index]});
+    }
+    return result;
+}
+
+void HostTitleTexture::stated(D3D12_BARRIER_SUBRESOURCE_RANGE range, D3D12_BARRIER_LAYOUT after) {
+    if (range.NumMipLevels == 0 && range.IndexOrFirstMipLevel == D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES) {
+        layout = after;
+        subresources.clear();
+        return;
+    }
+    if (subresources.empty()) {
+        if (layout == after) return;
+        subresources.assign(static_cast<std::size_t>(shape[0]) * shape[1] * shape[2], layout);
+    }
+    for (UINT index = 0; index < subresources.size(); ++index) {
+        if (subresource_in_range(shape, range, index)) subresources[index] = after;
+    }
+    if (std::all_of(subresources.begin(), subresources.end(), [&](auto current) { return current == after; })) {
+        layout = after;
+        subresources.clear();
+    }
 }
 
 std::expected<HostTitleTexture*, HRESULT> host_texture(const Object* object) {
