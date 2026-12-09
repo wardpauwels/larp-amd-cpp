@@ -77,7 +77,21 @@ struct TitleClear {
     HRESULT run() const;
 };
 
-using ListStep = std::variant<MemoryCopy, MemoryWrite, MemoryWait, TextureCopy, TitleBarriers, TitleClear>;
+struct FootprintTransfer {
+    const object::Object* buffer;
+    const object::Object* texture;
+    object::Retained buffer_owner;
+    object::Retained texture_owner;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT placed;
+    UINT subresource;
+    std::array<UINT, 3> dest_origin;
+    std::optional<D3D12_BOX> source_box;
+    bool upload;
+
+    HRESULT run() const;
+};
+
+using ListStep = std::variant<MemoryCopy, MemoryWrite, MemoryWait, TextureCopy, TitleBarriers, TitleClear, FootprintTransfer>;
 using UploadBlocks = std::vector<std::unique_ptr<unsigned char[]>>;
 
 struct TitleRecording {

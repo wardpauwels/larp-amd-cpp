@@ -66,8 +66,10 @@ struct Submission {
                             report_device_failure(texture->run());
                         } else if (const auto* barrier = std::get_if<TitleBarriers>(&step)) {
                             report_device_failure(barrier->run());
+                        } else if (const auto* clear = std::get_if<TitleClear>(&step)) {
+                            report_device_failure(clear->run());
                         } else {
-                            report_device_failure(std::get<TitleClear>(step).run());
+                            report_device_failure(std::get<FootprintTransfer>(step).run());
                         }
                     } catch (const std::bad_alloc&) {
                         std::fputs("title queue: ran out of CPU memory preparing a D3D12 command\n", stderr);

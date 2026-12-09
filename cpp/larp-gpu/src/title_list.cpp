@@ -4,6 +4,7 @@
 #include <larp/gpu/device.hpp>
 #include <larp/gpu/fence.hpp>
 #include <larp/gpu/list.hpp>
+#include <larp/gpu/resource.hpp>
 #include <larp/gpu/title_resource.hpp>
 
 #include <d3d12.h>
@@ -196,10 +197,22 @@ void WINAPI copy_resource_x(const Object* self, const Object* dest, const Object
 
 void WINAPI copy_texture_region(const Object* self, const D3D12_TEXTURE_COPY_LOCATION* to, UINT x, UINT y, UINT z,
                                 const D3D12_TEXTURE_COPY_LOCATION* from, const D3D12_BOX* box) {
-    if (!to || !from || !to->pResource || !from->pResource ||
-        to->Type != D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX ||
-        from->Type != D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX) return;
-    if (to->pResource == from->pResource && to->SubresourceIndex == from->SubresourceIndex) return;
+    if (!to || !from || !to->pResource || !from->pResource) return;
+    const bool upload = from->Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    const bool download = to->Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    if (upload || download) {
+        if (upload && download) return;
+        const auto* footprint = upload ? from : to;
+        const auto* subresource = upload ? to : from;
+        if (subresource->Type != D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX) return;
+        const auto* buffer = reinterpret_cast<const Object*>(footprint->pResource);
+        const auto* texture = reinterpret_cast<const Object*>(subresource->pResource);
+        record(self, FootprintTransfer{buffer, texture, object::Retained(buffer), object::Retained(texture),
+            footprint->PlacedFootprint, subresource->SubresourceIndex, {x, y, z}, box ? std::optional(*box) : std::nullopt, upload});
+        return;
+    }
+    if (to->Type != D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX || from->Type != D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX ||
+        (to->pResource == from->pResource && to->SubresourceIndex == from->SubresourceIndex)) return;
     const auto* dest = reinterpret_cast<const Object*>(to->pResource);
     const auto* source = reinterpret_cast<const Object*>(from->pResource);
     const TextureRegion region{to->SubresourceIndex, from->SubresourceIndex, {x, y, z},
@@ -649,6 +662,136 @@ HRESULT TitleClear::run() const {
     }
 
     return finish_native_list(**host, list);
+}
+
+HRESULT FootprintTransfer::run() const {
+    const auto host = title_host();
+    if (!host) return host.error();
+    const auto title_data = resource::buffer_bytes(buffer);
+    const auto gpu_texture = resource::host_texture(texture);
+    if (!title_data || !gpu_texture) return E_INVALIDARG;
+    auto& backing = **gpu_texture;
+    const auto& footprint = placed.Footprint;
+    const UINT total = backing.shape[0] * backing.shape[1] * backing.shape[2];
+    if (subresource >= total || !footprint.Width || !footprint.Height || !footprint.Depth) return E_INVALIDARG;
+    auto& image = *backing.texture.Get();
+    const auto image_desc = image.GetDesc();
+    if (image_desc.SampleDesc.Count != 1 ||
+        resource::format_family(image_desc.Format) != resource::format_family(footprint.Format)) return E_INVALIDARG;
+
+    resource::ResourceDesc row_desc{};
+    row_desc.dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    row_desc.width = footprint.Width;
+    row_desc.height = footprint.Height;
+    row_desc.depth_or_array_size = 1;
+    row_desc.mip_levels = 1;
+    row_desc.format = footprint.Format;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT host_footprint{};
+    UINT image_rows = 0;
+    UINT64 row_size = 0;
+    UINT64 computed = 0;
+    resource::copyable_footprints(nullptr, &row_desc, 0, 1, 0, &host_footprint, &image_rows, &row_size, &computed);
+    if (computed == (std::numeric_limits<UINT64>::max)() || !image_rows || row_size > footprint.RowPitch) {
+        return E_INVALIDARG;
+    }
+    host_footprint.Footprint = footprint;
+    const UINT64 host_pitch = (row_size + 255) & ~UINT64{255};
+    host_footprint.Footprint.RowPitch = static_cast<UINT>(host_pitch);
+    const UINT64 rows = UINT64{image_rows} * footprint.Depth;
+    constexpr UINT64 maximum = (std::numeric_limits<UINT64>::max)();
+    if (rows > maximum / host_pitch || rows > maximum / footprint.RowPitch) return E_INVALIDARG;
+    const auto host_size = rows * host_pitch;
+    const auto title_size = (rows - 1) * footprint.RowPitch + row_size;
+    if (placed.Offset > title_data->size || title_size > title_data->size - placed.Offset ||
+        placed.Offset > maximum - title_data->address) return E_INVALIDARG;
+    const auto address = title_data->address + placed.Offset;
+    if (!mapped(address, title_size, !upload)) return E_INVALIDARG;
+
+    const UINT mip = subresource % backing.shape[0];
+    const std::array<UINT64, 3> image_size{
+        (std::max)(UINT64{1}, image_desc.Width >> mip),
+        (std::max)(UINT64{1}, UINT64{image_desc.Height} >> mip),
+        image_desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D
+            ? (std::max)(UINT64{1}, UINT64{image_desc.DepthOrArraySize} >> mip) : 1,
+    };
+    const std::array<UINT64, 3> buffer_size{footprint.Width, footprint.Height, footprint.Depth};
+    const auto& source_size = upload ? buffer_size : image_size;
+    const auto& dest_size = upload ? image_size : buffer_size;
+    auto extent = source_size;
+    if (source_box) {
+        const auto& box = *source_box;
+        const std::array lo{box.left, box.top, box.front};
+        const std::array hi{box.right, box.bottom, box.back};
+        for (std::size_t axis = 0; axis < extent.size(); ++axis) {
+            if (hi[axis] <= lo[axis] || hi[axis] > source_size[axis]) return E_INVALIDARG;
+            extent[axis] = hi[axis] - lo[axis];
+        }
+    }
+    for (std::size_t axis = 0; axis < extent.size(); ++axis) {
+        if (UINT64{dest_origin[axis]} + extent[axis] > dest_size[axis]) return E_INVALIDARG;
+        // Readbacks replace the whole destination footprint. The title
+        // puts a smaller source rectangle in a correspondingly sized footprint.
+        if (!upload && (dest_origin[axis] != 0 || extent[axis] != dest_size[axis])) return E_INVALIDARG;
+    }
+
+    auto staging = upload ? create_upload_buffer(**host, host_size) : create_readback_buffer(**host, host_size);
+    if (!staging) return staging.error();
+    auto* title_bytes = reinterpret_cast<unsigned char*>(address);
+    constexpr D3D12_RANGE empty{0, 0};
+    const D3D12_RANGE range{0, host_size};
+    if (upload) {
+        void* data = nullptr;
+        const auto hr = (*staging)->Map(0, &empty, &data);
+        if (FAILED(hr)) return hr;
+        auto* transfer = static_cast<unsigned char*>(data);
+        for (UINT64 row = 0; row < rows; ++row) {
+            std::memcpy(transfer + row * host_pitch, title_bytes + row * footprint.RowPitch, row_size);
+        }
+        (*staging)->Unmap(0, &range);
+    }
+
+    const auto command = open_native_list(*(*host)->device.Get());
+    if (!command) return command.error();
+    auto& list = *command->list.Get();
+    D3D12_TEXTURE_COPY_LOCATION native_buffer{};
+    native_buffer.pResource = staging->Get();
+    native_buffer.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    native_buffer.PlacedFootprint = host_footprint;
+    D3D12_TEXTURE_COPY_LOCATION native_texture{};
+    native_texture.pResource = &image;
+    native_texture.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    native_texture.SubresourceIndex = subresource;
+    const auto access = upload ? D3D12_BARRIER_ACCESS_COPY_DEST : D3D12_BARRIER_ACCESS_COPY_SOURCE;
+    const auto state = backing.subresources.empty() ? backing.layout : backing.subresources[subresource];
+    const auto bracket = bracket_texture(image, {subresource, 0, 0, 0, 0, 0}, state, access);
+    const bool apply = !texture_layout_holds(state, access);
+    D3D12_BARRIER_GROUP group{};
+    if (apply) {
+        group.Type = D3D12_BARRIER_TYPE_TEXTURE;
+        group.NumBarriers = 1;
+        group.pTextureBarriers = &bracket[0];
+        list.Barrier(1, &group);
+    }
+    const auto& to = upload ? native_texture : native_buffer;
+    const auto& from = upload ? native_buffer : native_texture;
+    const auto [x, y, z] = dest_origin;
+    list.CopyTextureRegion(&to, x, y, z, &from, source_box ? &*source_box : nullptr);
+    if (apply) {
+        group.pTextureBarriers = &bracket[1];
+        list.Barrier(1, &group);
+    }
+    const auto copied = finish_native_list(**host, list);
+    if (FAILED(copied) || upload) return copied;
+
+    void* data = nullptr;
+    auto hr = (*staging)->Map(0, &range, &data);
+    if (FAILED(hr)) return hr;
+    const auto* transfer = static_cast<const unsigned char*>(data);
+    for (UINT64 row = 0; row < rows; ++row) {
+        std::memcpy(title_bytes + row * footprint.RowPitch, transfer + row * host_pitch, row_size);
+    }
+    (*staging)->Unmap(0, &empty);
+    return S_OK;
 }
 
 bool MemoryWait::met() const {

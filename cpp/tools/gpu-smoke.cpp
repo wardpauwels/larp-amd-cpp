@@ -658,6 +658,53 @@ bool submit_title_texture_copy(const larp::gpu::object::Object* dest, const larp
     }
     if (close(list.get()) != S_OK) return false;
     execute(queue.get(), 1, &value);
+    if (!larp::gpu::device::newer()) return true;
+
+    const auto reset = std::bit_cast<HRESULT (WINAPI*)(const Object*, const Object*, const Object*)>(list->table[10]);
+    if (reset(list.get(), allocator.get(), nullptr) != S_OK) return false;
+    namespace resources = larp::gpu::resource;
+    const auto at_address = std::bit_cast<decltype(&resources::create_at_address)>(device->table[133]);
+    const Iid buffer_iid{__uuidof(ID3D12Resource)};
+    std::array<UINT, 32> upload{}, readback{};
+    readback.fill(0xfeedface);
+    for (UINT row = 0; row < 4; ++row) {
+        for (UINT x = 0; x < 4; ++x) upload[row * 8 + x] = 0xff0000ffu | (row << 8) | (x << 16);
+    }
+    resources::ResourceDesc buffer_desc{};
+    buffer_desc.dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    buffer_desc.width = sizeof(upload);
+    if (at_address(device, reinterpret_cast<UINT64>(upload.data()), &buffer_desc, 0, nullptr, &buffer_iid, &value) != S_OK) {
+        return false;
+    }
+    const Ref upload_buffer(value, release);
+    if (at_address(device, reinterpret_cast<UINT64>(readback.data()), &buffer_desc, 0, nullptr, &buffer_iid, &value) != S_OK) {
+        return false;
+    }
+    const Ref readback_buffer(value, release);
+
+    D3D12_TEXTURE_COPY_LOCATION texture_location{};
+    texture_location.pResource = reinterpret_cast<ID3D12Resource*>(const_cast<Object*>(source));
+    texture_location.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    D3D12_TEXTURE_COPY_LOCATION upload_location{};
+    upload_location.pResource = reinterpret_cast<ID3D12Resource*>(const_cast<Object*>(upload_buffer.get()));
+    upload_location.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    upload_location.PlacedFootprint = {0, {DXGI_FORMAT_R8G8B8A8_UNORM, 4, 4, 1, 32}};
+    auto readback_location = upload_location;
+    readback_location.pResource = reinterpret_cast<ID3D12Resource*>(const_cast<Object*>(readback_buffer.get()));
+    const auto copy_footprint = std::bit_cast<void (WINAPI*)(const Object*, const D3D12_TEXTURE_COPY_LOCATION*,
+        UINT, UINT, UINT, const D3D12_TEXTURE_COPY_LOCATION*, const D3D12_BOX*)>(list->table[16]);
+    copy_footprint(list.get(), &texture_location, 0, 0, 0, &upload_location, nullptr);
+    copy_footprint(list.get(), &readback_location, 0, 0, 0, &texture_location, nullptr);
+    if (close(list.get()) != S_OK) return false;
+    value = list.get();
+    execute(queue.get(), 1, &value);
+
+    for (UINT row = 0; row < 4; ++row) {
+        for (UINT x = 0; x < 8; ++x) {
+            const UINT expected = x < 4 ? upload[row * 8 + x] : 0xfeedface;
+            if (readback[row * 8 + x] != expected) return false;
+        }
+    }
     return true;
 }
 
