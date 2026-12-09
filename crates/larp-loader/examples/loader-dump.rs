@@ -338,6 +338,9 @@ fn dump_map(out: &mut String, path: &str, seed: u64, count: u64) {
                     continue;
                 }
                 let right = [Moved { sites: sites.len() as u32, ..moved[0] }];
+                let original = unsafe {
+                    std::slice::from_raw_parts((base + rva as usize) as *const u8, len as usize)
+                }.to_vec();
                 match unsafe { move_data(base, &right) } {
                     Err(e) => {
                         let _ = writeln!(out, "  move error: {e}");
@@ -353,8 +356,9 @@ fn dump_map(out: &mut String, path: &str, seed: u64, count: u64) {
                             let _ = writeln!(h, "{:x} {:x}", s.field, aimed.wrapping_sub(home));
                         }
                         // SAFETY: the block holds the range's `len` bytes and the zeroes after.
-                        let block = unsafe { std::slice::from_raw_parts(home as *const u8, (len + 0) as usize) };
-                        let _ = writeln!(out, "  moved homes {} hash {:016x} data {}", homes.len(), fnv1a(&h), hex(block));
+                        let block = unsafe { std::slice::from_raw_parts(home as *const u8, len as usize) };
+                        assert_eq!(block, original, "move_data changed the source bytes");
+                        let _ = writeln!(out, "  moved homes {} hash {:016x} data preserved", homes.len(), fnv1a(&h));
                     }
                 }
             }

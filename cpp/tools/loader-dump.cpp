@@ -283,6 +283,8 @@ void dump_map(std::string& out, const std::string& path, u64 seed, u64 count) {
         }
         loader::Moved right = moved;
         right.sites = u32(sr.sites.size());
+        const auto* source = reinterpret_cast<const u8*>(base + rva);
+        const Bytes original(source, source + len);
         auto m = loader::move_data(base, std::span(&right, 1));
         if (!m) {
             out += std::format("  move error: {}\n", m.error().message());
@@ -297,8 +299,10 @@ void dump_map(std::string& out, const std::string& path, u64 seed, u64 count) {
             const size_t aimed = base + s.field + 4 + size_t(std::int64_t(d));
             hh += std::format("{:x} {:x}\n", s.field, u64(aimed - home));
         }
-        out += std::format("  moved homes {} hash {:016x} data {}\n", m->size(), fnv1a(hh),
-                           hex(reinterpret_cast<const u8*>(home), len));
+        if (!std::equal(original.begin(), original.end(), reinterpret_cast<const u8*>(home))) {
+            throw std::runtime_error("move_data changed the source bytes");
+        }
+        out += std::format("  moved homes {} hash {:016x} data preserved\n", m->size(), fnv1a(hh));
     }
 }
 
