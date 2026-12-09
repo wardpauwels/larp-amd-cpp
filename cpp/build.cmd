@@ -27,7 +27,7 @@ set "D3D12MA=%SRC%..\crates\larp-gpu\d3d12ma"
 cl %CXXFLAGS:/Zi=/Z7% %LARPDIAG% /I"%GPUINC%" /c "%SRC%larp-gpu\src\*.cpp" /Fo"%GPUOBJ%\\" || exit /b 1
 cl /nologo /std:c++17 /O2 /MD /EHsc /W0 /c "%D3D12MA%\D3D12MemAlloc.cpp" "%D3D12MA%\shim.cpp" /Fo"%GPUOBJ%\\" || exit /b 1
 cl /nologo /O2 /MD /W0 /TC /c "%D3D12MA%\seh_guard.c" /Fo"%GPUOBJ%\seh_guard.obj" || exit /b 1
-lib /nologo /LTCG /OUT:"%OUT%\larp-gpu.lib" "%GPUOBJ%\barriers.obj" "%GPUOBJ%\cardmem.obj" "%GPUOBJ%\descriptor.obj" "%GPUOBJ%\device.obj" "%GPUOBJ%\dxgi.obj" "%GPUOBJ%\fence.obj" "%GPUOBJ%\host.obj" "%GPUOBJ%\list.obj" "%GPUOBJ%\object.obj" "%GPUOBJ%\regions.obj" "%GPUOBJ%\resource.obj" "%GPUOBJ%\root.obj" "%GPUOBJ%\texheap.obj" "%GPUOBJ%\D3D12MemAlloc.obj" "%GPUOBJ%\shim.obj" "%GPUOBJ%\seh_guard.obj" || exit /b 1
+lib /nologo /LTCG /OUT:"%OUT%\larp-gpu.lib" "%GPUOBJ%\barriers.obj" "%GPUOBJ%\cardmem.obj" "%GPUOBJ%\descriptor.obj" "%GPUOBJ%\device.obj" "%GPUOBJ%\dxgi.obj" "%GPUOBJ%\fence.obj" "%GPUOBJ%\frame.obj" "%GPUOBJ%\host.obj" "%GPUOBJ%\list.obj" "%GPUOBJ%\object.obj" "%GPUOBJ%\regions.obj" "%GPUOBJ%\resource.obj" "%GPUOBJ%\root.obj" "%GPUOBJ%\texheap.obj" "%GPUOBJ%\D3D12MemAlloc.obj" "%GPUOBJ%\shim.obj" "%GPUOBJ%\seh_guard.obj" || exit /b 1
 if /i "%~1"=="gpu" (
     cl %CXXFLAGS% /I"%GPUINC%" "%SRC%tools\gpu-smoke.cpp" "%OUT%\larp-gpu.lib" d3d12.lib dxgi.lib /Fo"%GPUOBJ%\\" /Fd"%OUT%\gpu-smoke.pdb" /Fe"%OUT%\gpu-smoke.exe" || exit /b 1
     exit /b 0

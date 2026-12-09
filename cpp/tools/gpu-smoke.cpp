@@ -4,6 +4,7 @@
 #include <larp/gpu/device.hpp>
 #include <larp/gpu/dxgi.hpp>
 #include <larp/gpu/fence.hpp>
+#include <larp/gpu/frame.hpp>
 #include <larp/gpu/host.hpp>
 #include <larp/gpu/list.hpp>
 #include <larp/gpu/regions.hpp>
@@ -147,6 +148,41 @@ bool check_title_root_signature() {
     const bool match = saved.size() == blob->GetBufferSize() && std::memcmp(saved.data(), bytes, saved.size()) == 0;
     const auto release = std::bit_cast<UINT (WINAPI*)(const object::Object*)>(title_root->table[2]);
     return release(title_root) == 0 && match;
+}
+
+bool check_title_frame_and_allocator() {
+    namespace object = larp::gpu::object;
+    const auto* device = larp::gpu::device::title_device();
+
+    const auto create = std::bit_cast<HRESULT (WINAPI*)(
+        const object::Object*, UINT, const object::Iid*, const object::Object**)>(device->table[9]);
+    const object::Iid iid{__uuidof(ID3D12CommandAllocator)};
+    const object::Object* allocator = nullptr;
+    if (create(device, D3D12_COMMAND_LIST_TYPE_COPY, &iid, &allocator) != S_OK || !allocator) return false;
+    const auto reset = std::bit_cast<HRESULT (WINAPI*)(const object::Object*)>(allocator->table[8]);
+    const auto release = std::bit_cast<UINT (WINAPI*)(const object::Object*)>(allocator->table[2]);
+    UINT kind = 0;
+    std::memcpy(&kind, reinterpret_cast<const unsigned char*>(allocator) + 0x10, sizeof(kind));
+    const auto result = reset(allocator);
+    const auto refs = release(allocator);
+    if (result != S_OK || refs != 0 || kind != D3D12_COMMAND_LIST_TYPE_COPY) return false;
+
+    const auto stride = std::bit_cast<UINT (WINAPI*)(const object::Object*, UINT)>(device->table[15]);
+    if (stride(device, 0) != 32 || stride(device, 1) != 16 || stride(device, 2) != 128 ||
+        stride(device, 3) != 128 || stride(device, 4) != 0) return false;
+
+    const auto set_interval = std::bit_cast<decltype(&larp::gpu::frame::set_interval)>(device->table[78]);
+    const auto wait = std::bit_cast<decltype(&larp::gpu::frame::wait)>(device->table[80]);
+    const auto statistics = std::bit_cast<decltype(&larp::gpu::frame::statistics)>(device->table[81]);
+    const auto first = larp::gpu::frame::current();
+    UINT64 token = 101;
+    UINT count = 99;
+    return set_interval(device, nullptr, 10000000, 0, 0) == S_OK &&
+           wait(device, 0, 0, nullptr, 0, &token) == S_FALSE && token == 101 &&
+           wait(device, 0, 0, nullptr, 2, &token) == S_FALSE && token == first + 1 &&
+           wait(device, 1, 0, nullptr, 2, &token) == S_FALSE && token == first + 1 &&
+           larp::gpu::frame::current() == first + 1 &&
+           statistics(device, token, 0, &count, nullptr) == S_OK && count == 0;
 }
 
 bool check_title_fence() {
@@ -476,7 +512,11 @@ int main() {
         return 1;
     }
     if (!check_title_device() || !check_title_dxgi() || !check_title_root_signature()) {
-        std::fputs("FAIL: title device, DXGI, root signature, and fence ABI\n", stderr);
+        std::fputs("FAIL: title device, DXGI, root signature, and fence ABI, frame pacing, and title allocators\n", stderr);
+        return 1;
+    }
+    if (!check_title_frame_and_allocator()) {
+        std::fputs("FAIL: title frame pacing and allocator ABI\n", stderr);
         return 1;
     }
     if (!check_title_fence()) {
@@ -491,5 +531,5 @@ int main() {
         std::fputs("FAIL: D3D12 debug validation\n", stderr);
         return 1;
     }
-    std::puts("PASS: D3D12 host creation, buffer copy, dynamic descriptor slots, barrier layouts, graphics region ranges, card memory budgeting, texture placement, rendered texture readback, fence notifications, and title device, DXGI, root signature, and fence ABI");
+    std::puts("PASS: D3D12 host creation, buffer copy, dynamic descriptor slots, barrier layouts, graphics region ranges, card memory budgeting, texture placement, rendered texture readback, fence notifications, and title device, DXGI, root signature, and fence ABI, frame pacing, and title allocators");
 }

@@ -1,6 +1,8 @@
 #include <larp/gpu/device.hpp>
 #include <larp/gpu/dxgi.hpp>
 #include <larp/gpu/fence.hpp>
+#include <larp/gpu/frame.hpp>
+#include <larp/gpu/list.hpp>
 #include <larp/gpu/root.hpp>
 
 #include <d3d12.h>
@@ -49,6 +51,11 @@ HRESULT WINAPI query_interface(const Object* self, const Iid* iid, const Object*
 }
 
 UINT WINAPI node_count(const Object*) { return 1; }
+
+UINT WINAPI descriptor_increment(const Object*, UINT kind) {
+    constexpr std::array<UINT, 4> increment{32, 16, 128, 128};
+    return kind < increment.size() ? increment[kind] : 0;
+}
 
 HRESULT feature_levels(void* data) {
     FeatureLevels query{};
@@ -108,12 +115,18 @@ const auto functions = [] {
     object::initialize_table(table);
     table[0] = method(query_interface);
     table[7] = method(node_count);
+    table[9] = method(create_title_allocator);
     table[13] = method(check_feature_support);
+    table[15] = method(descriptor_increment);
     table[16] = method(root::create);
     table[36] = method(create_title_fence);
     table[57] = method(unknown_pipeline);
     table[67] = method(unknown_pipeline);
     table[69] = method(ignore);
+    table[78] = method(frame::set_interval);
+    table[79] = method(frame::schedule);
+    table[80] = method(frame::wait);
+    table[81] = method(frame::statistics);
     return table;
 }();
 
