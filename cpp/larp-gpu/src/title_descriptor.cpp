@@ -4,6 +4,7 @@
 #include <larp/gpu/descriptor.hpp>
 #include <larp/gpu/device.hpp>
 #include <larp/gpu/resource.hpp>
+#include <larp/gpu/slotfree.hpp>
 #include <larp/gpu/title_resource.hpp>
 
 #include <d3d12.h>
@@ -446,6 +447,8 @@ void refresh_mirror(const Host& host, const Heap& heap, HostMirror& mirror) {
         }
         for (auto& item : pending) {
             auto& slot = mirror.slots[item.index];
+            const auto title_handle = heap.start + UINT64{item.index} * step;
+            if (!sampler_heap && item.key == 0 && slotfree::held(title_handle)) continue;
             const auto dst = cpu_at(*mirror.heap.Get(), mirror.stride, item.index);
             const auto* view = item.view ? &*item.view : nullptr;
             if (sampler_heap) mirror_sampler(*host.device.Get(), dst, view);
@@ -595,6 +598,12 @@ std::optional<ShaderView> shader_view(UINT64 handle) {
     return read_shader_locked(handle, nullptr);
 }
 
+
+void clear_shader_record(UINT64 handle) {
+    std::scoped_lock lock(descriptor_mutex);
+    constexpr UINT empty = 0;
+    std::memcpy(reinterpret_cast<void*>(handle), &empty, sizeof(empty));
+}
 
 void forget_resource(const Object* resource) {
     std::scoped_lock lock(descriptor_mutex);

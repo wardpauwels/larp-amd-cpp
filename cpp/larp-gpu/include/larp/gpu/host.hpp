@@ -30,6 +30,12 @@ struct Host {
 [[nodiscard]] std::expected<const Host*, HRESULT> title_host();
 void on_failure(void (*report)(std::string_view));
 void report_device_failure(HRESULT status);
+struct SubmissionProgress {
+    UINT64 started;
+    UINT64 finished;
+};
+[[nodiscard]] SubmissionProgress host_submission_progress();
+
 HRESULT submit_host_list(const HostQueue& queue, ID3D12CommandList& list);
 
 } // namespace larp::gpu

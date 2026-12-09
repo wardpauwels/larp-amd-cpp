@@ -1,5 +1,6 @@
 #include <larp/gpu/host.hpp>
 #include <larp/gpu/list.hpp>
+#include <larp/gpu/slotfree.hpp>
 
 #include <atomic>
 #include <cstdio>
@@ -11,6 +12,8 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 std::atomic<void (*)(std::string_view)> failure_report{nullptr};
+std::atomic<UINT64> started_submissions{0};
+std::atomic<UINT64> finished_submissions{0};
 
 HRESULT check_enhanced_barriers(ID3D12Device* device) {
     D3D12_FEATURE_DATA_D3D12_OPTIONS12 options{};
@@ -136,21 +139,31 @@ void report_device_failure(HRESULT status) {
     std::fprintf(stderr, "%s\n", message);
 }
 
+SubmissionProgress host_submission_progress() {
+    const auto finished = finished_submissions.load(std::memory_order_acquire);
+    return {started_submissions.load(std::memory_order_acquire), finished};
+}
+
 HRESULT submit_host_list(const HostQueue& queue, ID3D12CommandList& list) {
     // All callers using a runtime queue share its fence timeline.
     static std::mutex submission_mutex;
-    std::scoped_lock lock(submission_mutex);
+    std::unique_lock lock(submission_mutex);
     auto completed = queue.fence->GetCompletedValue();
     if (completed >= (std::numeric_limits<UINT64>::max)() - 1) return DXGI_ERROR_DEVICE_REMOVED;
     const auto target = completed + 1;
     ID3D12CommandList* const lists[]{&list};
+    const auto submission = started_submissions.fetch_add(1, std::memory_order_release) + 1;
     queue.queue->ExecuteCommandLists(1, lists);
     const auto signal = queue.queue->Signal(queue.fence.Get(), target);
     if (FAILED(signal)) return signal;
     const auto wait = queue.fence->SetEventOnCompletion(target, nullptr);
     if (FAILED(wait)) return wait;
     completed = queue.fence->GetCompletedValue();
-    return completed == (std::numeric_limits<UINT64>::max)() ? DXGI_ERROR_DEVICE_REMOVED : S_OK;
+    if (completed == (std::numeric_limits<UINT64>::max)()) return DXGI_ERROR_DEVICE_REMOVED;
+    finished_submissions.store(submission, std::memory_order_release);
+    lock.unlock();
+    slotfree::send();
+    return S_OK;
 }
 
 } // namespace larp::gpu

@@ -1,8 +1,10 @@
 #include <larp/gpu/title_list.hpp>
 
+#include <larp/gpu/allocators.hpp>
 #include <larp/gpu/barriers.hpp>
 #include <larp/gpu/device.hpp>
 #include <larp/gpu/fence.hpp>
+#include <larp/gpu/frame.hpp>
 #include <larp/gpu/list.hpp>
 #include <larp/gpu/resource.hpp>
 #include <larp/gpu/title_resource.hpp>
@@ -88,26 +90,28 @@ static_assert(offsetof(TitleList, put) == 0x18);
 static_assert(offsetof(TitleList, mutex) > 0x564);
 
 struct OpenNativeList {
-    Microsoft::WRL::ComPtr<ID3D12CommandAllocator> allocator;
+    AllocatorLease allocator;
     Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList7> list;
 };
 
 std::expected<OpenNativeList, HRESULT> open_native_list(ID3D12Device& device) {
     constexpr auto type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-    OpenNativeList command;
-    auto hr = device.CreateCommandAllocator(type, IID_PPV_ARGS(command.allocator.GetAddressOf()));
-    if (FAILED(hr)) return std::unexpected(hr);
+    auto allocator = take_host_allocator(device, type, frame::current());
+    if (!allocator) return std::unexpected(allocator.error());
     auto list = create_closed_list(device, type);
     if (!list) return std::unexpected(list.error());
-    command.list = std::move(*list);
-    hr = command.list->Reset(command.allocator.Get(), nullptr);
+    const auto hr = (*list)->Reset(allocator->get(), nullptr);
     if (FAILED(hr)) return std::unexpected(hr);
-    return command;
+    return OpenNativeList{std::move(*allocator), std::move(*list)};
 }
 
-HRESULT finish_native_list(const Host& host, ID3D12GraphicsCommandList7& list) {
-    const auto hr = list.Close();
-    return FAILED(hr) ? hr : submit_host_list(host.direct, list);
+HRESULT finish_native_list(const Host& host, const OpenNativeList& command) {
+    const auto closed = command.list->Close();
+    if (FAILED(closed)) return closed;
+    command.allocator.closed();
+    const auto submitted = submit_host_list(host.direct, *command.list.Get());
+    if (FAILED(submitted)) command.allocator.invalidate();
+    return submitted;
 }
 
 TitleList& list(const Object* self) {
@@ -561,7 +565,7 @@ HRESULT TextureCopy::run() const {
     }
     group.pTextureBarriers = after.data();
     if (!before.empty()) list.Barrier(1, &group);
-    return finish_native_list(**host, list);
+    return finish_native_list(**host, *command);
 }
 
 HRESULT TitleBarriers::run() const {
@@ -617,7 +621,7 @@ HRESULT TitleBarriers::run() const {
     }
     if (count == 0) return S_OK;
     list.Barrier(count, groups.data());
-    const auto hr = finish_native_list(**host, list);
+    const auto hr = finish_native_list(**host, *command);
     if (SUCCEEDED(hr)) {
         for (std::size_t index = 0; index < native.size(); ++index) {
             copies[index]->stated(native[index].Subresources, native[index].LayoutAfter);
@@ -676,7 +680,7 @@ HRESULT TitleClear::run() const {
         list.ClearRenderTargetView(handle, color.data(), count, bounds);
     }
 
-    return finish_native_list(**host, list);
+    return finish_native_list(**host, *command);
 }
 
 HRESULT FootprintTransfer::run() const {
@@ -795,7 +799,7 @@ HRESULT FootprintTransfer::run() const {
         group.pTextureBarriers = &bracket[1];
         list.Barrier(1, &group);
     }
-    const auto copied = finish_native_list(**host, list);
+    const auto copied = finish_native_list(**host, *command);
     if (FAILED(copied) || upload) return copied;
 
     void* data = nullptr;

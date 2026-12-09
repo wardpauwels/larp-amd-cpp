@@ -1,4 +1,5 @@
 #include <larp/gpu/frame.hpp>
+#include <larp/gpu/slotfree.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -118,6 +119,7 @@ HRESULT WINAPI wait(const object::Object*, UINT kind, UINT timeout_ms, const voi
     if (origin && (hr == S_OK || (flags & token_on_timeout))) {
         const auto next_frame = frame.fetch_add(1, std::memory_order_relaxed) + 1;
         if (token) *token = next_frame;
+        slotfree::send();
     }
     return hr;
 }

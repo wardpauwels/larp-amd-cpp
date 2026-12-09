@@ -1,5 +1,6 @@
 #include <d3dcompiler.h>
 
+#include <larp/gpu/allocators.hpp>
 #include <larp/gpu/barriers.hpp>
 #include <larp/gpu/cardmem.hpp>
 #include <larp/gpu/descriptor.hpp>
@@ -14,6 +15,7 @@
 #include <larp/gpu/resource.hpp>
 #include <larp/gpu/resource_layout.hpp>
 #include <larp/gpu/root.hpp>
+#include <larp/gpu/slotfree.hpp>
 #include <larp/gpu/texheap.hpp>
 #include <larp/gpu/title_descriptor.hpp>
 #include <larp/gpu/title_list.hpp>
@@ -428,6 +430,42 @@ bool check_title_descriptor_heap() {
     return read_tag(other) == 0x5654'5276 && read_tag(other + stride) == 0 && read_tag(other + 2 * stride) == 0x5653'4476;
 }
 
+std::atomic<UINT64> returned_slot{0};
+
+UINT64 WINAPI test_slot_push(UINT64 slot) {
+    returned_slot.store(slot, std::memory_order_release);
+    return slot;
+}
+
+bool check_slot_retirement() {
+    namespace slotfree = larp::gpu::slotfree;
+    slotfree::DeferredReturns slots(2);
+    if (!slots.defer(16, 8) || !slots.defer(32, 9) || !slots.held(16) || slots.defer(16, 8)) return false;
+    if (!slots.advance(10, 4, 4).slots.empty()) return false;
+    if (!slots.advance(11, 5, 4).slots.empty()) return false;
+    const auto first = slots.advance(11, 7, 5);
+    if (first.slots != std::vector<UINT64>{16} || first.early != 0 || !slots.held(16)) return false;
+    slots.returning(16);
+    if (slots.held(16) || !slots.defer(48, 12) || !slots.defer(64, 12)) return false;
+    const auto overflow = slots.advance(12, 9, 8);
+    if (overflow.slots != std::vector<UINT64>{32} || overflow.early != 1) return false;
+
+    std::array<UINT, 8> descriptor{0x45495676, 0, 0x40000000};
+    const auto address = reinterpret_cast<UINT64>(descriptor.data());
+    slotfree::placed(test_slot_push);
+    slotfree::defer(address);
+    const auto* device = larp::gpu::device::title_device();
+    const auto start = larp::gpu::frame::current();
+    if (larp::gpu::frame::set_interval(device, nullptr, 10000000, 0, 0) != S_OK) return false;
+    for (UINT index = 0; index < slotfree::frames_before_stamp; ++index) {
+        if (returned_slot.load(std::memory_order_acquire) || !slotfree::held(address) || descriptor[0] != 0 ||
+            larp::gpu::frame::wait(device, 0, 0, nullptr, 2, nullptr) != S_FALSE) return false;
+    }
+    slotfree::placed(nullptr);
+    return larp::gpu::frame::current() == start + slotfree::frames_before_stamp &&
+           returned_slot.load(std::memory_order_acquire) == address && !slotfree::held(address);
+}
+
 bool check_title_fence() {
     larp::gpu::TitleFence fence(2, 1);
     const HANDLE reached = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -449,6 +487,26 @@ bool check_title_fence() {
     const auto settle = [](void* context) { static_cast<larp::gpu::TitleFence*>(context)->set(4); };
     return correct && fence.set_event_on_completion(4, nullptr, settle, &fence) == S_OK &&
            fence.completed_value() == 4;
+}
+
+bool check_host_allocator_leases(const larp::gpu::Host& host) {
+    constexpr auto kind = D3D12_COMMAND_LIST_TYPE_COPY;
+    auto& device = *host.device.Get();
+    auto first = larp::gpu::take_host_allocator(device, kind, 1);
+    auto second = larp::gpu::take_host_allocator(device, kind, 1);
+    if (!first || !second || first->get() == second->get()) return false;
+    first->closed();
+    auto reuse = larp::gpu::take_host_allocator(device, kind, 1);
+    if (!reuse || first->get() != reuse->get()) return false;
+
+    const auto held = first->get();
+    auto later = larp::gpu::take_host_allocator(device, kind, 2);
+    if (!later || later->get() == held || later->get() == second->get()) return false;
+
+    reuse = std::unexpected(E_FAIL);
+    first = std::unexpected(E_FAIL);
+    auto recycled = larp::gpu::take_host_allocator(device, kind, 2);
+    return recycled && recycled->get() == held;
 }
 
 bool check_queue(const larp::gpu::HostQueue& queue, D3D12_COMMAND_LIST_TYPE type) {
@@ -1099,6 +1157,10 @@ int main() {
         std::fputs("FAIL: unexpected queue, fence, or descriptor state\n", stderr);
         return 1;
     }
+    if (!check_host_allocator_leases(*host)) {
+        std::fputs("FAIL: frame-scoped command allocator leases\n", stderr);
+        return 1;
+    }
     if (!copy_buffer(*host)) {
         std::fputs("FAIL: GPU buffer copy\n", stderr);
         return 1;
@@ -1145,6 +1207,10 @@ int main() {
     }
     if (!check_title_descriptor_heap()) {
         std::fputs("FAIL: title descriptor heap and descriptor copies\n", stderr);
+        return 1;
+    }
+    if (!check_slot_retirement()) {
+        std::fputs("FAIL: descriptor slot retirement\n", stderr);
         return 1;
     }
     if (!check_title_fence()) {

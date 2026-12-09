@@ -48,6 +48,7 @@ void WINAPI create_sampler(const object::Object* device, const UINT* desc, UINT6
 void WINAPI create_sampler_x(const object::Object* device, const UINT* desc, UINT64 handle);
 std::optional<ShaderView> shader_view(UINT64 handle);
 void forget_resource(const object::Object* resource);
+void clear_shader_record(UINT64 handle);
 
 struct ShaderHeapLimits {
     UINT views;
