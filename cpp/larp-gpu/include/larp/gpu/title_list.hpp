@@ -33,7 +33,15 @@ struct MemoryWait {
     [[nodiscard]] bool met() const;
 };
 
-using ListStep = std::variant<MemoryCopy, MemoryWrite, MemoryWait>;
+struct TextureCopy {
+    const object::Object* dest;
+    const object::Object* source;
+    object::Retained dest_owner;
+    object::Retained source_owner;
+    HRESULT run() const;
+};
+
+using ListStep = std::variant<MemoryCopy, MemoryWrite, MemoryWait, TextureCopy>;
 using UploadBlocks = std::vector<std::unique_ptr<unsigned char[]>>;
 
 struct TitleRecording {

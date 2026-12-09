@@ -520,20 +520,71 @@ bool submit_and_wait(const larp::gpu::HostQueue& queue, ID3D12CommandList& list)
     return completed == 1;
 }
 
-bool check_texture_barriers(const larp::gpu::Host& host) {
+bool submit_title_texture_copy(const larp::gpu::object::Object* dest, const larp::gpu::object::Object* source) {
+    using larp::gpu::object::Iid;
+    using larp::gpu::object::Object;
+    using Release = UINT (WINAPI*)(const Object*);
+    const auto release = [](const Object* value) {
+        if (value) std::bit_cast<Release>(value->table[2])(value);
+    };
+    using Ref = std::unique_ptr<const Object, decltype(release)>;
+    const auto* device = larp::gpu::device::title_device();
+    const auto create_queue = std::bit_cast<decltype(&larp::gpu::create_title_queue)>(device->table[8]);
+    const auto create_allocator = std::bit_cast<decltype(&larp::gpu::create_title_allocator)>(device->table[9]);
+    const auto create_list = std::bit_cast<decltype(&larp::gpu::create_title_list)>(device->table[12]);
+    const auto desc = larp::gpu::TitleQueueDesc{D3D12_COMMAND_LIST_TYPE_DIRECT, 0, 0, 1};
+    const Iid queue_iid{__uuidof(ID3D12CommandQueue)};
+    const Iid allocator_iid{__uuidof(ID3D12CommandAllocator)};
+    const Iid list_iid{__uuidof(ID3D12GraphicsCommandList)};
+    const Object* value = nullptr;
+    if (create_queue(device, &desc, &queue_iid, &value) != S_OK) return false;
+    const Ref queue(value, release);
+    if (create_allocator(device, desc.kind, &allocator_iid, &value) != S_OK) return false;
+    const Ref allocator(value, release);
+    if (create_list(device, 0, desc.kind, allocator.get(), nullptr, &list_iid, &value) != S_OK) return false;
+    const Ref list(value, release);
+
+    const auto copy = std::bit_cast<void (WINAPI*)(const Object*, const Object*, const Object*)>(list->table[17]);
+    const auto close = std::bit_cast<HRESULT (WINAPI*)(const Object*)>(list->table[9]);
+    const auto execute = std::bit_cast<void (WINAPI*)(const Object*, UINT, const Object* const*)>(queue->table[10]);
+    copy(list.get(), dest, source);
+    if (close(list.get()) != S_OK) return false;
+    execute(queue.get(), 1, &value);
+    return true;
+}
+
+bool check_texture_barriers() {
+    namespace object = larp::gpu::object;
+    namespace resources = larp::gpu::resource;
+    const auto runtime = larp::gpu::title_host();
+    if (!runtime) return false;
+    const auto& host = **runtime;
     auto& device = *host.device.Get();
-    D3D12_RESOURCE_DESC desc{};
-    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-    desc.Width = 4;
-    desc.Height = 4;
-    desc.DepthOrArraySize = 1;
-    desc.MipLevels = 1;
-    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    desc.SampleDesc.Count = 1;
-    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-    const auto texture = larp::gpu::place_streamed_texture(
-        host, desc, D3D12_RESOURCE_STATE_RENDER_TARGET, std::nullopt, 0);
-    if (!texture) return false;
+    const auto* title = larp::gpu::device::title_device();
+    const auto committed = std::bit_cast<decltype(&resources::create_committed)>(title->table[27]);
+    const object::Iid iid{__uuidof(ID3D12Resource)};
+    using Release = UINT (WINAPI*)(const object::Object*);
+    const auto release = [](const object::Object* object) {
+        if (object) std::bit_cast<Release>(object->table[2])(object);
+    };
+    using Ref = std::unique_ptr<const object::Object, decltype(release)>;
+    constexpr D3D12_HEAP_PROPERTIES memory{D3D12_HEAP_TYPE_DEFAULT, D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+                                           D3D12_MEMORY_POOL_UNKNOWN, 1, 1};
+    constexpr auto state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    const resources::ResourceDesc title_desc{
+        D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 4, 4, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, 1, 0, 0,
+        D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+    };
+    const object::Object* value = nullptr;
+    if (committed(title, &memory, 0, &title_desc, state, nullptr, &iid, &value) != S_OK) return false;
+    const Ref source(value, release);
+    if (committed(title, &memory, 0, &title_desc, state, nullptr, &iid, &value) != S_OK) return false;
+    const Ref dest(value, release);
+    const auto src_texture = resources::host_texture(source.get());
+    const auto dst_texture = resources::host_texture(dest.get());
+    if (!src_texture || !dst_texture) return false;
+    auto& resource = *(*dst_texture)->texture.Get();
+    const auto desc = resource.GetDesc();
 
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
     UINT64 size = 0;
@@ -545,8 +596,7 @@ bool check_texture_barriers(const larp::gpu::Host& host) {
     const D3D12_DESCRIPTOR_HEAP_DESC heap{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
     if (FAILED(device.CreateDescriptorHeap(&heap, IID_PPV_ARGS(descriptors.GetAddressOf())))) return false;
     const auto rtv = descriptors->GetCPUDescriptorHandleForHeapStart();
-    auto& resource = *texture->resource.Get();
-    device.CreateRenderTargetView(&resource, nullptr, rtv);
+    device.CreateRenderTargetView((*src_texture)->texture.Get(), nullptr, rtv);
 
     constexpr auto type = D3D12_COMMAND_LIST_TYPE_DIRECT;
     Microsoft::WRL::ComPtr<ID3D12CommandAllocator> allocator;
@@ -555,6 +605,9 @@ bool check_texture_barriers(const larp::gpu::Host& host) {
     if (!list || FAILED((*list)->Reset(allocator.Get(), nullptr))) return false;
     constexpr float color[]{1.0f, 0.0f, 1.0f, 1.0f};
     (*list)->ClearRenderTargetView(rtv, color, 0, nullptr);
+    if (FAILED((*list)->Close()) || FAILED(larp::gpu::submit_host_list(host.direct, *list->Get())) ||
+        !submit_title_texture_copy(dest.get(), source.get())) return false;
+    if (FAILED(allocator->Reset()) || FAILED((*list)->Reset(allocator.Get(), nullptr))) return false;
 
     const auto bracket = larp::gpu::bracket_texture(resource, {}, D3D12_BARRIER_LAYOUT_RENDER_TARGET,
                                                    D3D12_BARRIER_ACCESS_COPY_SOURCE);
@@ -573,7 +626,7 @@ bool check_texture_barriers(const larp::gpu::Host& host) {
     (*list)->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
     group.pTextureBarriers = &bracket[1];
     (*list)->Barrier(1, &group);
-    if (FAILED((*list)->Close()) || !submit_and_wait(host.direct, *list->Get())) return false;
+    if (FAILED((*list)->Close()) || FAILED(larp::gpu::submit_host_list(host.direct, *list->Get()))) return false;
 
     void* data = nullptr;
     const D3D12_RANGE bytes{0, size};
@@ -679,7 +732,7 @@ int main() {
         std::fputs("FAIL: GPU texture placement\n", stderr);
         return 1;
     }
-    if (!check_texture_barriers(*host)) {
+    if (!check_texture_barriers()) {
         std::fputs("FAIL: GPU texture barriers and readback\n", stderr);
         return 1;
     }
@@ -692,7 +745,7 @@ int main() {
         return 1;
     }
     if (!check_title_device() || !check_title_dxgi() || !check_title_root_signature()) {
-        std::fputs("FAIL: title device, DXGI, root signature, and fence ABI, frame pacing, title allocators, and resource footprints\n", stderr);
+        std::fputs("FAIL: title device, DXGI, root signature, or fence ABI\n", stderr);
         return 1;
     }
     if (!check_title_resource_layouts()) {

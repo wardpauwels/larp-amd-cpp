@@ -5,6 +5,7 @@
 #include <wrl/client.h>
 
 #include <expected>
+#include <string_view>
 
 namespace larp::gpu {
 
@@ -25,5 +26,10 @@ struct Host {
 
 // Creates the host objects. Enable the D3D12 debug layer before calling.
 [[nodiscard]] std::expected<Host, HRESULT> create_host();
+
+[[nodiscard]] std::expected<const Host*, HRESULT> title_host();
+void on_failure(void (*report)(std::string_view));
+void report_device_failure(HRESULT status);
+HRESULT submit_host_list(const HostQueue& queue, ID3D12CommandList& list);
 
 } // namespace larp::gpu

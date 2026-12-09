@@ -1,10 +1,16 @@
 #include <larp/gpu/host.hpp>
 #include <larp/gpu/list.hpp>
 
+#include <atomic>
+#include <cstdio>
+#include <limits>
+#include <mutex>
+
 namespace larp::gpu {
 namespace {
 
 using Microsoft::WRL::ComPtr;
+std::atomic<void (*)(std::string_view)> failure_report{nullptr};
 
 HRESULT check_enhanced_barriers(ID3D12Device* device) {
     D3D12_FEATURE_DATA_D3D12_OPTIONS12 options{};
@@ -88,6 +94,63 @@ std::expected<Host, HRESULT> create_host() {
         factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(host.adapter.GetAddressOf()));
     }
     return host;
+}
+
+std::expected<const Host*, HRESULT> title_host() {
+    static const auto runtime = [] {
+        const auto enabled = [](const wchar_t* name) {
+            SetLastError(ERROR_SUCCESS);
+            return GetEnvironmentVariableW(name, nullptr, 0) != 0 || GetLastError() == ERROR_SUCCESS;
+        };
+        if (enabled(L"LARP_D3D12_DEBUG")) {
+            ComPtr<ID3D12Debug> debug;
+            if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(debug.GetAddressOf())))) {
+                debug->EnableDebugLayer();
+                if (enabled(L"LARP_D3D12_GBV")) {
+                    ComPtr<ID3D12Debug1> validation;
+                    if (SUCCEEDED(debug.As(&validation))) validation->SetEnableGPUBasedValidation(TRUE);
+                }
+            }
+        }
+        return create_host();
+    }();
+    if (!runtime) return std::unexpected(runtime.error());
+    return &*runtime;
+}
+
+void on_failure(void (*report)(std::string_view)) {
+    if (!report) return;
+    auto empty = static_cast<void (*)(std::string_view)>(nullptr);
+    failure_report.compare_exchange_strong(empty, report, std::memory_order_relaxed);
+}
+
+void report_device_failure(HRESULT status) {
+    if (status != DXGI_ERROR_DEVICE_REMOVED && status != DXGI_ERROR_DEVICE_RESET &&
+        status != DXGI_ERROR_DEVICE_HUNG && status != DXGI_ERROR_DRIVER_INTERNAL_ERROR) return;
+
+    char message[96]{};
+    const int size = std::snprintf(message, sizeof(message), "host GPU device failure (0x%08lx)",
+                                  static_cast<unsigned long>(status));
+    const auto report = failure_report.load(std::memory_order_relaxed);
+    if (report && size > 0) report(message);
+    std::fprintf(stderr, "%s\n", message);
+}
+
+HRESULT submit_host_list(const HostQueue& queue, ID3D12CommandList& list) {
+    // All callers using a runtime queue share its fence timeline.
+    static std::mutex submission_mutex;
+    std::scoped_lock lock(submission_mutex);
+    auto completed = queue.fence->GetCompletedValue();
+    if (completed >= (std::numeric_limits<UINT64>::max)() - 1) return DXGI_ERROR_DEVICE_REMOVED;
+    const auto target = completed + 1;
+    ID3D12CommandList* const lists[]{&list};
+    queue.queue->ExecuteCommandLists(1, lists);
+    const auto signal = queue.queue->Signal(queue.fence.Get(), target);
+    if (FAILED(signal)) return signal;
+    const auto wait = queue.fence->SetEventOnCompletion(target, nullptr);
+    if (FAILED(wait)) return wait;
+    completed = queue.fence->GetCompletedValue();
+    return completed == (std::numeric_limits<UINT64>::max)() ? DXGI_ERROR_DEVICE_REMOVED : S_OK;
 }
 
 } // namespace larp::gpu

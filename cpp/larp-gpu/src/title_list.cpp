@@ -1,7 +1,9 @@
 #include <larp/gpu/title_list.hpp>
 
+#include <larp/gpu/barriers.hpp>
 #include <larp/gpu/device.hpp>
 #include <larp/gpu/fence.hpp>
+#include <larp/gpu/list.hpp>
 #include <larp/gpu/title_resource.hpp>
 
 #include <d3d12.h>
@@ -158,7 +160,11 @@ void WINAPI copy_buffer_region(const Object* self, const Object* dest, UINT64 de
 void WINAPI copy_resource(const Object* self, const Object* dest, const Object* source) {
     const auto to = resource::buffer_bytes(dest);
     const auto from = resource::buffer_bytes(source);
-    if (to && from) copy_buffer_region(self, dest, 0, source, 0, (std::min)(to->size, from->size));
+    if (to && from) {
+        copy_buffer_region(self, dest, 0, source, 0, (std::min)(to->size, from->size));
+    } else if (dest && source && dest != source && !to && !from) {
+        record(self, TextureCopy{dest, source, object::Retained(dest), object::Retained(source)});
+    }
 }
 
 void WINAPI copy_resource_x(const Object* self, const Object* dest, const Object* source, UINT) {
@@ -248,6 +254,61 @@ void MemoryWrite::run() const {
     }
     if (write_fence_address(address, output, bytes)) return;
     if (mapped(address, bytes, true)) std::memcpy(reinterpret_cast<void*>(address), &output, bytes);
+}
+
+HRESULT TextureCopy::run() const {
+    const auto host = title_host();
+    if (!host) return host.error();
+    const auto to = resource::host_texture(dest);
+    const auto from = resource::host_texture(source);
+    if (!to) return to.error();
+    if (!from) return from.error();
+    auto& dst = *(*to)->texture.Get();
+    auto& src = *(*from)->texture.Get();
+    const auto a = dst.GetDesc();
+    const auto b = src.GetDesc();
+    if (resource::format_family(a.Format) != resource::format_family(b.Format) ||
+        a.Dimension != b.Dimension || a.Width != b.Width || a.Height != b.Height ||
+        a.DepthOrArraySize != b.DepthOrArraySize || a.MipLevels != b.MipLevels ||
+        a.SampleDesc.Count != b.SampleDesc.Count || a.SampleDesc.Quality != b.SampleDesc.Quality) {
+        return E_INVALIDARG;
+    }
+
+    auto& device = *(*host)->device.Get();
+    using Microsoft::WRL::ComPtr;
+    constexpr auto type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    ComPtr<ID3D12CommandAllocator> allocator;
+    auto hr = device.CreateCommandAllocator(type, IID_PPV_ARGS(allocator.GetAddressOf()));
+    if (FAILED(hr)) return hr;
+    const auto made = create_closed_list(device, type);
+    if (!made) return made.error();
+    auto& list = *made->Get();
+    hr = list.Reset(allocator.Get(), nullptr);
+    if (FAILED(hr)) return hr;
+
+    constexpr D3D12_BARRIER_SUBRESOURCE_RANGE whole{(std::numeric_limits<UINT>::max)(), 0, 0, 0, 0, 0};
+    std::array<D3D12_TEXTURE_BARRIER, 2> before{}, after{};
+    UINT count = 0;
+    const auto bracket = [&](resource::HostTitleTexture& texture, D3D12_BARRIER_ACCESS access) {
+        if (texture_layout_holds(texture.layout, access)) return;
+        const auto barriers = bracket_texture(*texture.texture.Get(), whole, texture.layout, access);
+        before[count] = barriers[0];
+        after[count] = barriers[1];
+        ++count;
+    };
+    bracket(**from, D3D12_BARRIER_ACCESS_COPY_SOURCE);
+    bracket(**to, D3D12_BARRIER_ACCESS_COPY_DEST);
+    D3D12_BARRIER_GROUP group{};
+    group.Type = D3D12_BARRIER_TYPE_TEXTURE;
+    group.NumBarriers = count;
+    group.pTextureBarriers = before.data();
+    if (count) list.Barrier(1, &group);
+    list.CopyResource(&dst, &src);
+    group.pTextureBarriers = after.data();
+    if (count) list.Barrier(1, &group);
+    hr = list.Close();
+    if (FAILED(hr)) return hr;
+    return submit_host_list((*host)->direct, list);
 }
 
 bool MemoryWait::met() const {

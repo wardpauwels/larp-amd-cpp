@@ -2,6 +2,7 @@
 
 #include <larp/gpu/device.hpp>
 #include <larp/gpu/fence.hpp>
+#include <larp/gpu/host.hpp>
 #include <larp/gpu/title_list.hpp>
 
 #include <d3d12.h>
@@ -56,8 +57,10 @@ struct Submission {
                     if (!wait->met()) return moved;
                 } else if (const auto* write = std::get_if<MemoryWrite>(&step)) {
                     write->run();
+                } else if (const auto* copy = std::get_if<MemoryCopy>(&step)) {
+                    copy->run();
                 } else {
-                    std::get<MemoryCopy>(step).run();
+                    report_device_failure(std::get<TextureCopy>(step).run());
                 }
                 ++next_step;
                 moved = true;

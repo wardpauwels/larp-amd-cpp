@@ -1,6 +1,7 @@
 #pragma once
 
 #include <larp/gpu/resource_layout.hpp>
+#include <larp/gpu/host.hpp>
 
 namespace larp::gpu::resource {
 
@@ -30,5 +31,14 @@ struct BufferBytes {
 };
 
 [[nodiscard]] std::optional<BufferBytes> buffer_bytes(const object::Object* resource);
+
+UINT format_family(UINT format);
+
+struct HostTitleTexture {
+    Microsoft::WRL::ComPtr<ID3D12Resource> texture;
+    D3D12_BARRIER_LAYOUT layout = D3D12_BARRIER_LAYOUT_COMMON;
+};
+
+[[nodiscard]] std::expected<HostTitleTexture*, HRESULT> host_texture(const object::Object* resource);
 
 } // namespace larp::gpu::resource

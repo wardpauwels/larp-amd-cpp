@@ -90,6 +90,9 @@ struct Resource {
     UINT layout;
     std::optional<D3D12_CLEAR_VALUE> clear;
     std::vector<UINT> casts;
+    std::once_flag make_host;
+    HostTitleTexture host_texture;
+    HRESULT host_status = E_FAIL;
 };
 
 static_assert(offsetof(Heap, object) == 0);
@@ -175,6 +178,95 @@ const auto resource_functions = [] {
     table[14] = method(heap_properties);
     return table;
 }();
+
+UINT pc_format(UINT format) {
+    return format >= 118 && format <= 120 ? format - 73 : format;
+}
+
+UINT target_format(ID3D12Device& device, UINT format) {
+    constexpr std::array<std::pair<UINT, UINT>, 3> alternatives{{{86, 28}, {115, 28}, {67, 10}}};
+    for (const auto& [title, stand_in] : alternatives) {
+        if (format != title) continue;
+        D3D12_FEATURE_DATA_FORMAT_SUPPORT support{static_cast<DXGI_FORMAT>(format)};
+        constexpr auto both = D3D12_FORMAT_SUPPORT1_RENDER_TARGET | D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW;
+        if (FAILED(device.CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support))) ||
+            (support.Support1 & both) != both) return stand_in;
+        break;
+    }
+    return format;
+}
+
+D3D12_RESOURCE_DESC1 host_desc(ID3D12Device& device, const ResourceDesc& desc) {
+    auto flags = static_cast<D3D12_RESOURCE_FLAGS>(desc.flags & 0x0fu);
+    if (flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) flags &= ~D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    auto format = pc_format(desc.format);
+    if (flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)) {
+        format = target_format(device, format);
+    }
+    if ((flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) == 0) {
+        switch (format) {
+        case 20: format = 19; break;
+        case 40: format = 39; break;
+        case 45: format = 44; break;
+        case 55: format = 53; break;
+        default: break;
+        }
+    }
+    if (flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) {
+        switch (format) {
+        case 29: format = 27; break;
+        case 91: format = 90; break;
+        case 93: format = 92; break;
+        default: break;
+        }
+    }
+    return {static_cast<D3D12_RESOURCE_DIMENSION>(desc.dimension), 0, desc.width, desc.height,
+            desc.depth_or_array_size, desc.mip_levels, static_cast<DXGI_FORMAT>(format),
+            {desc.sample_count, desc.sample_quality}, D3D12_TEXTURE_LAYOUT_UNKNOWN, flags, {}};
+}
+
+HRESULT make_host_texture(Resource& resource) {
+    const auto host = title_host();
+    if (!host) return host.error();
+    auto& device = *(*host)->device.Get();
+    Microsoft::WRL::ComPtr<ID3D12Device10> device10;
+    const auto hr = device.QueryInterface(IID_PPV_ARGS(device10.GetAddressOf()));
+    if (FAILED(hr)) return hr;
+
+    const auto desc = host_desc(device, resource.desc);
+    auto clear = resource.clear;
+    if (clear) {
+        auto format = pc_format(clear->Format);
+        if (desc.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)) {
+            format = target_format(device, format);
+        }
+        clear->Format = static_cast<DXGI_FORMAT>(format);
+    }
+    const auto layout = initial_texture_layout(resource.layout, (resource.desc.flags & 6u) == 6u);
+    constexpr D3D12_HEAP_PROPERTIES heap{
+        D3D12_HEAP_TYPE_DEFAULT, D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_MEMORY_POOL_UNKNOWN, 1, 1
+    };
+    const auto create = [&](std::span<const DXGI_FORMAT> casts) {
+        return device10->CreateCommittedResource3(
+            &heap, D3D12_HEAP_FLAG_NONE, &desc, layout, clear ? &*clear : nullptr, nullptr,
+            static_cast<UINT>(casts.size()), casts.empty() ? nullptr : casts.data(),
+            IID_PPV_ARGS(resource.host_texture.texture.ReleaseAndGetAddressOf()));
+    };
+    HRESULT created = E_FAIL;
+    if (!resource.casts.empty()) {
+        try {
+            std::vector<DXGI_FORMAT> casts;
+            casts.reserve(resource.casts.size());
+            for (const auto format : resource.casts) casts.push_back(static_cast<DXGI_FORMAT>(pc_format(format)));
+            created = create(casts);
+        } catch (const std::bad_alloc&) {
+            return E_OUTOFMEMORY;
+        }
+    }
+    if (FAILED(created)) created = create({});
+    if (SUCCEEDED(created)) resource.host_texture.layout = layout;
+    return created;
+}
 
 HRESULT make_resource(const ResourceDesc& desc, D3D12_HEAP_PROPERTIES heap, UINT heap_flags,
                       Memory memory, object::Retained placement, UINT64 address, UINT layout,
@@ -267,6 +359,31 @@ std::optional<BufferBytes> buffer_bytes(const Object* resource) {
     const auto& buffer = *reinterpret_cast<const Resource*>(resource);
     if (buffer.desc.dimension != D3D12_RESOURCE_DIMENSION_BUFFER) return std::nullopt;
     return BufferBytes{buffer.address, buffer.desc.width};
+}
+
+UINT format_family(UINT format) {
+    constexpr std::array<std::pair<UINT, UINT>, 22> families{{
+        {1, 4}, {5, 8}, {9, 14}, {15, 18}, {19, 22}, {23, 25},
+        {27, 32}, {33, 38}, {39, 43}, {44, 47}, {48, 52}, {53, 59},
+        {60, 65}, {70, 72}, {73, 75}, {76, 78}, {79, 81}, {82, 84},
+        {90, 91}, {92, 93}, {94, 96}, {97, 99},
+    }};
+    if (format == 87) return 90;
+    if (format == 88) return 92;
+    for (const auto& [first, last] : families) {
+        if (format >= first && format <= last) return first;
+    }
+    return format;
+}
+
+std::expected<HostTitleTexture*, HRESULT> host_texture(const Object* object) {
+    if (!object || object->table != resource_functions.data()) return std::unexpected(E_INVALIDARG);
+    auto& resource = *reinterpret_cast<Resource*>(const_cast<Object*>(object));
+    if (resource.desc.dimension == D3D12_RESOURCE_DIMENSION_BUFFER) return std::unexpected(E_INVALIDARG);
+
+    std::call_once(resource.make_host, [&] { resource.host_status = make_host_texture(resource); });
+    if (FAILED(resource.host_status)) return std::unexpected(resource.host_status);
+    return &resource.host_texture;
 }
 
 } // namespace larp::gpu::resource
