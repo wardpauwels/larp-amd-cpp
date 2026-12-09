@@ -1,5 +1,8 @@
 #include <larp/gpu/fence.hpp>
 
+#include <larp/gpu/device.hpp>
+
+#include <d3d12.h>
 #include <new>
 
 namespace larp::gpu {
@@ -48,6 +51,90 @@ void TitleFence::set(UINT64 value) {
         SetEvent(waiter.event);
         return true;
     });
+}
+
+namespace {
+
+using object::Iid;
+using object::Object;
+using object::method;
+
+const std::array supported{
+    Iid{__uuidof(ID3D12Fence)}, Iid{__uuidof(ID3D12Object)},
+    Iid{__uuidof(ID3D12DeviceChild)}, Iid{__uuidof(ID3D12Pageable)},
+};
+
+struct FenceObject {
+    Object object;
+    TitleFence fence;
+};
+
+static_assert(offsetof(FenceObject, object) == 0);
+
+FenceObject& fence_object(const Object* object) {
+    return *reinterpret_cast<FenceObject*>(const_cast<Object*>(object));
+}
+
+HRESULT WINAPI query(const Object* self, const Iid* iid, const Object** out) {
+    return object::answer(object::is(iid, supported) ? self : nullptr, out);
+}
+
+UINT WINAPI release(const Object* self) {
+    const auto previous = object::drop_reference(self);
+    if (previous == 1) {
+        object::clear_private_data(self);
+        delete &fence_object(self);
+    }
+    return previous == 0 ? 0 : previous - 1;
+}
+
+HRESULT WINAPI parent(const Object*, const Iid* iid, const Object** out) {
+    return object::answer(device::is_device(iid) ? device::title_device() : nullptr, out);
+}
+
+UINT64 WINAPI completed(const Object* self) {
+    return fence_object(self).fence.completed_value();
+}
+
+HRESULT WINAPI set_event_on_completion(const Object* self, UINT64 value, HANDLE event) {
+    return fence_object(self).fence.set_event_on_completion(value, event);
+}
+
+HRESULT WINAPI signal(const Object* self, UINT64 value) {
+    fence_object(self).fence.set(value);
+    return S_OK;
+}
+
+UINT WINAPI flags(const Object* self) { return fence_object(self).fence.flags(); }
+
+UINT64 WINAPI gpu_address(const Object* self) { return fence_object(self).fence.value_address(); }
+
+const auto functions = [] {
+    std::array<object::Method, 24> table{};
+    object::initialize_table(table);
+    table[0] = method(query);
+    table[2] = method(release);
+    table[7] = method(parent);
+    table[8] = method(completed);
+    table[9] = method(set_event_on_completion);
+    table[10] = method(signal);
+    table[11] = method(flags);
+    table[12] = method(gpu_address);
+    return table;
+}();
+
+} // namespace
+
+HRESULT WINAPI create_title_fence(const Object*, UINT64 initial, UINT flags, const Iid* iid, const Object** out) {
+    if (!object::is(iid, supported)) return object::answer(nullptr, out);
+    if (!out) return S_FALSE;
+
+    auto* created = new (std::nothrow) FenceObject{{functions.data()}, {initial, flags}};
+    if (!created) {
+        *out = nullptr;
+        return E_OUTOFMEMORY;
+    }
+    return object::answer(&created->object, out);
 }
 
 } // namespace larp::gpu

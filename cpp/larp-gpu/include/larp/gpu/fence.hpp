@@ -1,6 +1,6 @@
 #pragma once
 
-#include <windows.h>
+#include <larp/gpu/object.hpp>
 
 #include <atomic>
 #include <mutex>
@@ -34,5 +34,8 @@ private:
     std::mutex mutex_;
     std::vector<Waiter> waiters_;
 };
+
+HRESULT WINAPI create_title_fence(const object::Object* device, UINT64 initial, UINT flags,
+                                  const object::Iid* iid, const object::Object** out);
 
 } // namespace larp::gpu

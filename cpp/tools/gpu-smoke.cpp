@@ -1,11 +1,14 @@
 #include <larp/gpu/barriers.hpp>
 #include <larp/gpu/cardmem.hpp>
 #include <larp/gpu/descriptor.hpp>
+#include <larp/gpu/device.hpp>
+#include <larp/gpu/dxgi.hpp>
 #include <larp/gpu/fence.hpp>
 #include <larp/gpu/host.hpp>
 #include <larp/gpu/list.hpp>
 #include <larp/gpu/regions.hpp>
 #include <larp/gpu/resource.hpp>
+#include <larp/gpu/root.hpp>
 #include <larp/gpu/texheap.hpp>
 
 #include <array>
@@ -18,6 +21,133 @@
 #include <thread>
 
 namespace {
+
+bool check_title_device() {
+    namespace device = larp::gpu::device;
+    namespace object = larp::gpu::object;
+    const std::uint32_t parameters[]{0x0002'0004};
+    const object::Object* title_device = nullptr;
+    if (device::configure_virtual_memory(nullptr) != E_INVALIDARG) return false;
+    device::VirtualMemory memory{};
+    if (device::configure_virtual_memory(&memory) != S_OK || memory.lowest == 0 || memory.highest <= memory.lowest) {
+        return false;
+    }
+    const object::Iid unknown{};
+    if (device::create(nullptr, parameters, &unknown, &title_device) != E_NOINTERFACE ||
+        device::create(nullptr, parameters, &device::IID, nullptr) != S_FALSE ||
+        device::create(nullptr, parameters, &device::IID, &title_device) != S_OK || !title_device) return false;
+
+    const auto release = std::bit_cast<UINT (WINAPI*)(const object::Object*)>(title_device->table[2]);
+    const auto feature = std::bit_cast<HRESULT (WINAPI*)(const object::Object*, UINT, void*, UINT)>(title_device->table[13]);
+    std::array<UINT, 4> architecture{};
+    const bool architecture_ok = feature(title_device, 1, architecture.data(), sizeof(architecture)) == S_OK &&
+                                 architecture == std::array<UINT, 4>{0, 0, 1, 1};
+
+    const auto create_fence = std::bit_cast<HRESULT (WINAPI*)(
+        const object::Object*, UINT64, UINT, const object::Iid*, const object::Object**)>(title_device->table[36]);
+    const object::Iid fence_iid{__uuidof(ID3D12Fence)};
+    const object::Object* fence = nullptr;
+    const HRESULT created = create_fence(title_device, 5, 0, &fence_iid, &fence);
+    release(title_device);
+    if (!architecture_ok || created != S_OK || !fence) return false;
+
+    const auto completed = std::bit_cast<UINT64 (WINAPI*)(const object::Object*)>(fence->table[8]);
+    const auto signal = std::bit_cast<HRESULT (WINAPI*)(const object::Object*, UINT64)>(fence->table[10]);
+    const auto release_fence = std::bit_cast<UINT (WINAPI*)(const object::Object*)>(fence->table[2]);
+    const bool correct = completed(fence) == 5 && signal(fence, 6) == S_OK && completed(fence) == 6;
+    return release_fence(fence) == 0 && correct;
+}
+
+bool check_title_dxgi() {
+    using larp::gpu::object::Iid;
+    using larp::gpu::object::Object;
+    using Query = HRESULT (WINAPI*)(const Object*, const Iid*, const Object**);
+    using Release = UINT (WINAPI*)(const Object*);
+    using Enumerate = HRESULT (WINAPI*)(const Object*, UINT, const Object**);
+    const auto release = [](const Object* object) { std::bit_cast<Release>(object->table[2])(object); };
+    const auto* device = larp::gpu::device::title_device();
+    const auto query = std::bit_cast<Query>(device->table[0]);
+    const Iid dxgi_iid{__uuidof(IDXGIDevice2)};
+    const Iid adapter_iid{__uuidof(IDXGIAdapter)};
+    const Object* dxgi = nullptr;
+    if (query(device, &dxgi_iid, &dxgi) != S_OK || !dxgi) return false;
+
+    const auto parent = std::bit_cast<Query>(dxgi->table[6]);
+    const Object* adapter = nullptr;
+    const auto found = parent(dxgi, &adapter_iid, &adapter);
+    release(dxgi);
+    if (found != S_OK || !adapter) return false;
+
+    const auto describe = std::bit_cast<HRESULT (WINAPI*)(const Object*, DXGI_ADAPTER_DESC*)>(adapter->table[8]);
+    const auto outputs = std::bit_cast<Enumerate>(adapter->table[7]);
+    DXGI_ADAPTER_DESC x{}, s{};
+    const auto x_result = describe(adapter, &x);
+    larp::gpu::dxgi::set_console(larp::gpu::dxgi::Console::series_s);
+    const auto s_result = describe(adapter, &s);
+    larp::gpu::dxgi::set_console(larp::gpu::dxgi::Console::series_x);
+    const Object* output = nullptr;
+    const auto missing = outputs(adapter, 1, &output);
+    const auto enumerated = outputs(adapter, 0, &output);
+    release(adapter);
+    if (enumerated != S_OK || !output) return false;
+
+    struct Mode {
+        DXGI_MODE_DESC desc;
+        UINT flags;
+    };
+    const auto modes = std::bit_cast<HRESULT (WINAPI*)(const Object*, UINT, UINT, UINT*, Mode*)>(output->table[21]);
+    UINT count = 0;
+    Mode mode{};
+    const bool display = modes(output, 0, 0, &count, &mode) == DXGI_ERROR_MORE_DATA &&
+                         modes(output, 0, 0, &count, nullptr) == S_OK && count == 1 &&
+                         modes(output, 0, 0, &count, &mode) == S_OK &&
+                         mode.desc.Width == 3840 && mode.desc.Height == 2160 && mode.desc.RefreshRate.Numerator == 60;
+    release(output);
+    return display && x_result == S_OK && s_result == S_OK && missing == DXGI_ERROR_NOT_FOUND &&
+           x.VendorId == 0x1002 && x.DedicatedVideoMemory == (SIZE_T{10} << 30) &&
+           s.DedicatedVideoMemory == 0 && s.SharedSystemMemory == (SIZE_T{7776} << 20);
+}
+
+bool check_title_root_signature() {
+    namespace root = larp::gpu::root;
+    namespace object = larp::gpu::object;
+
+    constexpr root::Desc desc{0, nullptr, 0, nullptr, 0x8000'0000u};
+    void* raw_blob = nullptr;
+    if (root::serialize(&desc, D3D_ROOT_SIGNATURE_VERSION_1_0, &raw_blob, nullptr) != S_OK || !raw_blob) return false;
+    Microsoft::WRL::ComPtr<ID3DBlob> blob;
+    blob.Attach(static_cast<ID3DBlob*>(raw_blob));
+
+    constexpr root::VersionedDesc versioned{D3D_ROOT_SIGNATURE_VERSION_1_0, desc};
+    raw_blob = nullptr;
+    if (root::serialize_versioned(&versioned, &raw_blob, nullptr) != S_OK || !raw_blob) return false;
+    Microsoft::WRL::ComPtr<ID3DBlob> versioned_blob;
+    versioned_blob.Attach(static_cast<ID3DBlob*>(raw_blob));
+    if (blob->GetBufferSize() != versioned_blob->GetBufferSize() ||
+        std::memcmp(blob->GetBufferPointer(), versioned_blob->GetBufferPointer(), blob->GetBufferSize()) != 0) return false;
+
+    const auto* bytes = static_cast<const std::uint8_t*>(blob->GetBufferPointer());
+    const object::Iid deserializer_iid{__uuidof(ID3D12RootSignatureDeserializer)};
+    void* raw_parser = nullptr;
+    if (root::create_deserializer(bytes, blob->GetBufferSize(), &deserializer_iid, &raw_parser) != S_OK || !raw_parser) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<ID3D12RootSignatureDeserializer> parser;
+    parser.Attach(static_cast<ID3D12RootSignatureDeserializer*>(raw_parser));
+    if (parser->GetRootSignatureDesc()->Flags != D3D12_ROOT_SIGNATURE_FLAG_NONE) return false;
+
+    const object::Iid root_iid{__uuidof(ID3D12RootSignature)};
+    const object::Object* title_root = nullptr;
+    const auto* device = larp::gpu::device::title_device();
+    const auto create = std::bit_cast<HRESULT (WINAPI*)(
+        const object::Object*, UINT, const std::uint8_t*, std::size_t, const object::Iid*, const object::Object**)>(
+            device->table[16]);
+    if (create(device, 0, bytes, blob->GetBufferSize(), &root_iid, &title_root) != S_OK || !title_root) return false;
+    const auto saved = root::serialized_bytes(title_root);
+    const bool match = saved.size() == blob->GetBufferSize() && std::memcmp(saved.data(), bytes, saved.size()) == 0;
+    const auto release = std::bit_cast<UINT (WINAPI*)(const object::Object*)>(title_root->table[2]);
+    return release(title_root) == 0 && match;
+}
 
 bool check_title_fence() {
     larp::gpu::TitleFence fence(2, 1);
@@ -345,6 +475,10 @@ int main() {
         std::fputs("FAIL: graphics region ranges\n", stderr);
         return 1;
     }
+    if (!check_title_device() || !check_title_dxgi() || !check_title_root_signature()) {
+        std::fputs("FAIL: title device, DXGI, root signature, and fence ABI\n", stderr);
+        return 1;
+    }
     if (!check_title_fence()) {
         std::fputs("FAIL: title fence notifications\n", stderr);
         return 1;
@@ -357,5 +491,5 @@ int main() {
         std::fputs("FAIL: D3D12 debug validation\n", stderr);
         return 1;
     }
-    std::puts("PASS: D3D12 host creation, buffer copy, dynamic descriptor slots, barrier layouts, graphics region ranges, card memory budgeting, texture placement, rendered texture readback, and fence notifications");
+    std::puts("PASS: D3D12 host creation, buffer copy, dynamic descriptor slots, barrier layouts, graphics region ranges, card memory budgeting, texture placement, rendered texture readback, fence notifications, and title device, DXGI, root signature, and fence ABI");
 }
