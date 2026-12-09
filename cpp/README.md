@@ -48,9 +48,8 @@ areas:
 
 ### Cutover checklist
 
-- [ ] Restore a clean full C++ build. The latest run stopped in
-  `larp-shader` with MSVC C1902 while compiling `sources.gen.cpp` with `/FS`.
-  An isolated HLE build produced its archive and dump tool.
+- [ ] Restore a clean full C++ build. Shader and game objects use `/Z7` to
+  avoid the compiler PDB path that caused MSVC C1902 with `/FS`.
 - [ ] Link the loader, HLE and GPU runtime into the application. Exercise
   title startup, import resolution and `census`, cache setup and title hooks,
   execution, shutdown and crash reporting.

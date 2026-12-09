@@ -86,27 +86,64 @@ bool dump_wait() {
     return true;
 }
 
-bool dump_files(const std::filesystem::path& manifest) {
+bool dump_files(const std::filesystem::path& manifest, std::string_view expected) {
     namespace files = larp::hle::files;
     const auto absolute = std::filesystem::absolute(manifest);
     files::mount_at('q', absolute.parent_path());
     const auto module = files::module();
-    const auto attributes = std::find_if(module.exports.begin(), module.exports.end(),
-                                         [](const auto& entry) { return entry.name == "GetFileAttributesW"; });
-    if (attributes == module.exports.end()) {
+    const auto lookup = [&](std::string_view name) {
+        const auto entry = std::find_if(module.exports.begin(), module.exports.end(),
+                                        [&](const auto& candidate) { return candidate.name == name; });
+        return entry == module.exports.end() ? std::uintptr_t{} : entry->address;
+    };
+    const auto get_attributes = reinterpret_cast<decltype(&::GetFileAttributesW)>(lookup("GetFileAttributesW"));
+    const auto open = reinterpret_cast<decltype(&::CreateFileW)>(lookup("CreateFileW"));
+    const auto read = reinterpret_cast<decltype(&::ReadFile)>(lookup("ReadFile"));
+    if (!get_attributes || !open || !read) {
         return false;
     }
-    const auto get_attributes = reinterpret_cast<std::uint32_t (*)(const wchar_t*)>(attributes->address);
-    const auto file = get_attributes((L"Q:" + absolute.filename().native()).c_str());
+    const auto path = L"Q:" + absolute.filename().native();
+    const auto nonexistent = path + L"/child";
+    const auto file = get_attributes(path.c_str());
     const auto directory = get_attributes(L"q:\\");
     // A file cannot serve as the directory above another path component.
-    const auto missing = get_attributes((L"Q:/" + absolute.filename().native() + L"/child").c_str());
+    const auto missing = get_attributes(nonexistent.c_str());
     if (file == INVALID_FILE_ATTRIBUTES || (file & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
         directory == INVALID_FILE_ATTRIBUTES || (directory & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
         missing != INVALID_FILE_ATTRIBUTES) {
         return false;
     }
-    std::cout << "files 1 1 1\n";
+    HANDLE raw = open(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (raw == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    const std::unique_ptr<void, decltype(&::CloseHandle)> handle(raw, CloseHandle);
+    bool eof = false;
+    while (!eof) {
+        std::array<char, 256> buffer{};
+        DWORD count = 0;
+        if (!read(handle.get(), buffer.data(), static_cast<DWORD>(buffer.size()), &count, nullptr) ||
+            count > buffer.size() || count > expected.size() ||
+            expected.substr(0, count) != std::string_view(buffer.data(), count)) {
+            return false;
+        }
+        expected.remove_prefix(count);
+        eof = count == 0;
+    }
+    HANDLE absent = open(nonexistent.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    const auto open_error = GetLastError();
+    if (absent != INVALID_HANDLE_VALUE) {
+        CloseHandle(absent);
+        return false;
+    }
+    char byte{};
+    DWORD count = 1;
+    const auto failed = read(INVALID_HANDLE_VALUE, &byte, 1, &count, nullptr);
+    const auto read_error = GetLastError();
+    if (!expected.empty() || open_error == ERROR_SUCCESS || failed || read_error != ERROR_INVALID_HANDLE || count != 0) {
+        return false;
+    }
+    std::cout << "files open read eof " << open_error << ' ' << read_error << '\n';
     return true;
 }
 
@@ -149,6 +186,41 @@ bool dump_async() {
         return false;
     }
 
+    block.callback = nullptr;
+    std::promise<void> release_old;
+    auto old_gate = release_old.get_future().share();
+    auto old_worker = std::make_shared<int>(0);
+    std::weak_ptr<int> old_finished = old_worker;
+    if (async::pending_with(&block, &expected, [old_gate, old_worker] {
+            old_gate.wait();
+            return async::bytes(*old_worker);
+        }) != S_OK) {
+        return false;
+    }
+    old_worker.reset();
+    async::XAsyncCancel(&block);
+    const auto canceled_status = async::XAsyncGetStatus(&block, false);
+    std::promise<void> release_new;
+    auto new_gate = release_new.get_future().share();
+    const auto began = async::pending_with(&block, &value, [new_gate, expected] {
+        new_gate.wait();
+        return async::bytes(expected);
+    });
+    release_old.set_value();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!old_finished.expired() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    const bool reusable = began == S_OK && old_finished.expired() &&
+                          async::XAsyncGetStatus(&block, false) == E_PENDING;
+    release_new.set_value();
+    std::uint32_t reused = 0;
+    if (began != S_OK || async::XAsyncGetStatus(&block, true) != S_OK ||
+        async::result(&block, &value, &reused) != S_OK || reused != expected ||
+        canceled_status != E_ABORT || !reusable) {
+        return false;
+    }
+
     // Termination must cancel the callback whether the timer has expired
     // or the task is still queued on the manual port.
     auto flag = std::make_unique<std::promise<bool>>();
@@ -167,7 +239,7 @@ bool dump_async() {
         async::XTaskQueueDispatch(queue, async::WORK, 0)) {
         return false;
     }
-    std::cout << "async 12345678 canceled\n";
+    std::cout << "async 12345678 canceled reused\n";
     return true;
 }
 
@@ -301,7 +373,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     dsp::XDspDeactivate(stream);
     dsp::XDspDisconnect(engine);
-    if (!dump_pcm_conversion() || !dump_wait() || !dump_files(argv[1]) || !dump_async()) {
+    if (!dump_pcm_conversion() || !dump_wait() || !dump_files(argv[1], bytes) || !dump_async()) {
         return 1;
     }
     // Standard 20 ms CELT silence packet when no packet file is provided.
