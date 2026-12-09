@@ -15,6 +15,9 @@ rem /GL with /LTCG: whole-program optimization, as the Rust release profile's
 rem thin LTO (the link.exe of every cl line below reads LINK).
 set LINK=/LTCG
 set CXXFLAGS=/nologo /std:c++latest /O2 /GL /W4 /WX /EHsc /permissive- /utf-8 /MD /Zi /I"%SRC%larp-pe\include"
+set LARPDIAG=
+if /i "%LARP_DIAGNOSTICS%"=="1" set LARPDIAG=/DLARP_DIAGNOSTICS
+if /i "%~1"=="hle" goto build_hle
 
 rem --- larp-pe ---
 cl %CXXFLAGS% /c "%SRC%larp-pe\src\image.cpp" "%SRC%larp-pe\src\implib.cpp" "%SRC%larp-pe\src\layout.cpp" /Fo"%OUT%\obj\\" /Fd"%OUT%\larp-pe.pdb" || exit /b 1
@@ -113,14 +116,12 @@ lib /nologo /LTCG /OUT:"%OUT%\zydis-decoder.lib" "%OUT%\obj\zydis\*.obj" || exit
 if not exist "%OUT%\obj\loader" mkdir "%OUT%\obj\loader"
 set "LD=%SRC%larp-loader\src"
 set "LDO=%OUT%\obj\loader"
-set LOADERDIAG=
-if /i "%LARP_DIAGNOSTICS%"=="1" set LOADERDIAG=/DLARP_DIAGNOSTICS
 set LOADERINC=/I"%SRC%larp-loader\include" /I"%SRC%larp-core\include" /I"%DEPS%\zydis\include" /I"%DEPS%\zycore\include" /I"%BLAKE3_DIR%"
-cl %CXXFLAGS:/Zi=/Z7% /MP %ZYDEFS% %LOADERDIAG% %LOADERINC% /c "%LD%\*.cpp" /Fo"%LDO%\\" /Fd"%OUT%\larp-loader.pdb" || exit /b 1
+cl %CXXFLAGS:/Zi=/Z7% /MP %ZYDEFS% %LARPDIAG% %LOADERINC% /c "%LD%\*.cpp" /Fo"%LDO%\\" /Fd"%OUT%\larp-loader.pdb" || exit /b 1
 ml64 /nologo /c /Fo"%LDO%\replay.asm.obj" "%LD%\replay.asm" || exit /b 1
 ml64 /nologo /c /Fo"%LDO%\after.asm.obj" "%LD%\after.asm" || exit /b 1
 lib /nologo /LTCG /OUT:"%OUT%\larp-loader.lib" "%LDO%\*.obj" || exit /b 1
-cl %CXXFLAGS:/Zi=/Z7% %ZYDEFS% %LOADERDIAG% %LOADERINC% "%SRC%tools\loader-dump.cpp" "%OUT%\larp-loader.lib" "%OUT%\larp-pe.lib" "%OUT%\zydis-decoder.lib" "%OUT%\zycore.lib" "%OUT%\blake3.lib" "%OUT%\larp-tracy.lib" "%OUT%\larp-core.lib" /Fo"%OUT%\obj\\" /Fd"%OUT%\loader-dump.pdb" /Fe"%OUT%\loader-dump.exe" /link /WHOLEARCHIVE:"%OUT%\larp-loader.lib" || exit /b 1
+cl %CXXFLAGS:/Zi=/Z7% %ZYDEFS% %LARPDIAG% %LOADERINC% "%SRC%tools\loader-dump.cpp" "%OUT%\larp-loader.lib" "%OUT%\larp-pe.lib" "%OUT%\zydis-decoder.lib" "%OUT%\zycore.lib" "%OUT%\blake3.lib" "%OUT%\larp-tracy.lib" "%OUT%\larp-core.lib" /Fo"%OUT%\obj\\" /Fd"%OUT%\loader-dump.pdb" /Fe"%OUT%\loader-dump.exe" /link /WHOLEARCHIVE:"%OUT%\larp-loader.lib" || exit /b 1
 if /i "%~1"=="loader" exit /b 0
 
 rem --- larp-pipeline ---
@@ -159,14 +160,17 @@ cl %CXXFLAGS% /MP /FS %GAMEINC% /c "%G%\game.cpp" "%G%\hooks.cpp" "%G%\mips.cpp"
 lib /nologo /LTCG /OUT:"%OUT%\larp-game.lib" "%GO%\*.obj" || exit /b 1
 
 rem --- larp-hle ---
+:build_hle
 powershell -NoProfile -ExecutionPolicy Bypass -File "%SRC%larp-hle\build-opus.ps1" "%OUT%\deps\opus" "%OUT%" || exit /b 1
 if not exist "%OUT%\obj\hle" mkdir "%OUT%\obj\hle"
 set "HS=%SRC%larp-hle\src"
 set "HO=%OUT%\obj\hle"
-set HLEINC=%GAMEINC% %TRACYINC% /I"%SRC%larp-hle\include" /I"%SRC%larp-formats\include" /I"%OUT%\deps\opus\include"
-cl %CXXFLAGS% %HLEINC% /c "%HS%\runtime.cpp" "%HS%\firstperson.cpp" "%HS%\rainrange.cpp" "%HS%\modules\lifecycle.cpp" "%HS%\registry.cpp" "%HS%\modules.cpp" "%HS%\modules\apu.cpp" "%HS%\modules\audio.cpp" "%HS%\modules\display.cpp" "%HS%\modules\d3d12x.cpp" "%HS%\modules\dsp.cpp" "%HS%\modules\files.cpp" "%HS%\modules\placement.cpp" "%HS%\modules\speech.cpp" "%HS%\modules\storage.cpp" "%HS%\modules\theme.cpp" "%HS%\modules\waits.cpp" "%HS%\modules\xasync.cpp" "%HS%\modules\xgame.cpp" "%HS%\modules\xgameruntime.cpp" "%HS%\modules\xgameui.cpp" "%HS%\modules\xnetworking.cpp" "%HS%\modules\xpackage.cpp" "%HS%\modules\xstore.cpp" "%HS%\modules\xsystem.cpp" "%HS%\modules\xuser.cpp" /Fo"%HO%\\" /Fd"%OUT%\larp-hle.pdb" || exit /b 1
-lib /nologo /LTCG /OUT:"%OUT%\larp-hle.lib" "%HO%\runtime.obj" "%HO%\firstperson.obj" "%HO%\rainrange.obj" "%HO%\lifecycle.obj" "%HO%\registry.obj" "%HO%\modules.obj" "%HO%\apu.obj" "%HO%\audio.obj" "%HO%\display.obj" "%HO%\d3d12x.obj" "%HO%\dsp.obj" "%HO%\files.obj" "%HO%\placement.obj" "%HO%\speech.obj" "%HO%\storage.obj" "%HO%\theme.obj" "%HO%\waits.obj" "%HO%\xasync.obj" "%HO%\xgame.obj" "%HO%\xgameruntime.obj" "%HO%\xgameui.obj" "%HO%\xnetworking.obj" "%HO%\xpackage.obj" "%HO%\xstore.obj" "%HO%\xsystem.obj" "%HO%\xuser.obj" || exit /b 1
-cl %CXXFLAGS% %HLEINC% "%SRC%tools\hle-dump.cpp" "%OUT%\larp-hle.lib" "%OUT%\opus.lib" "%OUT%\larp-formats.lib" "%OUT%\larp-core.lib" winmm.lib /Fo"%HO%\\" /Fd"%OUT%\hle-dump.pdb" /Fe"%OUT%\hle-dump.exe" || exit /b 1
+set HLEINC=/I"%SRC%larp-game\include" /I"%SRC%larp-loader\include" /I"%SRC%larp-tracy\include" /I"%SRC%larp-core\include" /I"%SRC%larp-hle\include" /I"%SRC%larp-formats\include" /I"%OUT%\deps\opus\include"
+cl %CXXFLAGS% %LARPDIAG% %HLEINC% /c "%HS%\runtime.cpp" "%HS%\firstperson.cpp" "%HS%\rainrange.cpp" "%HS%\modules\lifecycle.cpp" "%HS%\registry.cpp" "%HS%\host.cpp" "%HS%\modules.cpp" "%HS%\modules\apu.cpp" "%HS%\modules\audio.cpp" "%HS%\modules\display.cpp" "%HS%\modules\d3d12x.cpp" "%HS%\modules\dsp.cpp" "%HS%\modules\files.cpp" "%HS%\modules\placement.cpp" "%HS%\modules\speech.cpp" "%HS%\modules\storage.cpp" "%HS%\modules\theme.cpp" "%HS%\modules\waits.cpp" "%HS%\modules\xasync.cpp" "%HS%\modules\xasync-provider.cpp" "%HS%\modules\xgame.cpp" "%HS%\modules\xgameruntime.cpp" "%HS%\modules\xgameui.cpp" "%HS%\modules\xnetworking.cpp" "%HS%\modules\xpackage.cpp" "%HS%\modules\xstore.cpp" "%HS%\modules\xsystem.cpp" "%HS%\modules\xuser.cpp" /Fo"%HO%\\" /Fd"%OUT%\larp-hle.pdb" || exit /b 1
+lib /nologo /LTCG /OUT:"%OUT%\larp-hle.lib" "%HO%\runtime.obj" "%HO%\firstperson.obj" "%HO%\rainrange.obj" "%HO%\lifecycle.obj" "%HO%\registry.obj" "%HO%\host.obj" "%HO%\modules.obj" "%HO%\apu.obj" "%HO%\audio.obj" "%HO%\display.obj" "%HO%\d3d12x.obj" "%HO%\dsp.obj" "%HO%\files.obj" "%HO%\placement.obj" "%HO%\speech.obj" "%HO%\storage.obj" "%HO%\theme.obj" "%HO%\waits.obj" "%HO%\xasync.obj" "%HO%\xasync-provider.obj" "%HO%\xgame.obj" "%HO%\xgameruntime.obj" "%HO%\xgameui.obj" "%HO%\xnetworking.obj" "%HO%\xpackage.obj" "%HO%\xstore.obj" "%HO%\xsystem.obj" "%HO%\xuser.obj" || exit /b 1
+cl %CXXFLAGS% %HLEINC% "%SRC%tools\hle-dump.cpp" "%OUT%\larp-hle.lib" "%OUT%\opus.lib" "%OUT%\larp-formats.lib" "%OUT%\larp-core.lib" "%OUT%\larp-tracy.lib" winmm.lib /Fo"%HO%\\" /Fd"%OUT%\hle-dump.pdb" /Fe"%OUT%\hle-dump.exe" || exit /b 1
+
+if /i "%~1"=="hle" exit /b 0
 
 rem --- tools ---
 cl %CXXFLAGS% "%SRC%tools\pe-dump.cpp" "%OUT%\larp-pe.lib" /Fo"%OUT%\obj\\" /Fd"%OUT%\pe-dump.pdb" /Fe"%OUT%\pe-dump.exe" || exit /b 1

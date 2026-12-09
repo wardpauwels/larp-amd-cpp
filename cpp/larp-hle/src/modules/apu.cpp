@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <deque>
 #include <format>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -200,6 +202,38 @@ struct Connection {
 };
 
 namespace {
+
+#ifdef LARP_DIAGNOSTICS
+void opus_log(const Connection* connection, std::size_t stream, std::optional<std::uint32_t> frames) {
+    const auto interval = audio::voice_log_ms();
+    if (!interval) {
+        return;
+    }
+
+    using Clock = std::chrono::steady_clock;
+    static std::mutex lock;
+    static std::optional<Clock::time_point> last_report;
+    static std::map<std::pair<std::uintptr_t, std::size_t>, std::uint64_t> totals;
+    const auto key = std::pair{reinterpret_cast<std::uintptr_t>(connection), stream};
+    std::lock_guard guard(lock);
+    if (!frames) {
+        totals.erase(key);
+        return;
+    }
+    totals[key] += *frames;
+    const auto now = Clock::now();
+    if (last_report && static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - *last_report).count()) < *interval) {
+        return;
+    }
+    last_report = now;
+    for (const auto& [id, count] : totals) {
+        log::info(TARGET, {log::display("connection", std::format("{:#x}", id.first)),
+                           log::field("stream", id.second), log::field("frames", count)},
+                  "Opus stream position");
+    }
+}
+#endif
 
 std::optional<Stream> make_stream(std::uint32_t process, std::uint32_t channels_in, float start_pitch) {
     if (!(channels_in >= 1 && channels_in <= 2)) {
@@ -553,7 +587,7 @@ HRESULT XApuEnqueueCommand(Connection* handle, const CommandId* command, std::ui
     case DEACTIVATE:
         slot.reset();
 #ifdef LARP_DIAGNOSTICS
-        // `opus_log` (LARP_VOICE_LOG): not carried over.
+        opus_log(handle, stream, std::nullopt);
 #endif
         break;
     case RESET:
@@ -573,6 +607,9 @@ HRESULT XApuEnqueueCommand(Connection* handle, const CommandId* command, std::ui
         } else {
             result.error = INVALID_STREAM;
         }
+#ifdef LARP_DIAGNOSTICS
+        opus_log(handle, stream, result.frames);
+#endif
         break;
     }
     default:

@@ -2,10 +2,12 @@
 
 The port is in progress. The HLE section in cpp/build.cmd builds the static
 archive, libopus 1.5.2, and the standalone C++ dump tool.
-An older workspace build stopped before HLE in larp-shader with MSVC C1902
-(program database manager mismatch). `build.cmd` now passes `/FS` there, but
-that build has not been rerun since. The HLE section can be checked
-independently using the existing C++ dependency libraries.
+The workspace build stopped before HLE when MSVC reported C1902 (program
+database manager mismatch) compiling larp-shader's `sources.gen.cpp`.
+With libopus sources and the C++ core, formats and Tracy libraries already
+in `cpp\out`, `cpp\build.cmd hle` rebuilds the HLE archive and dump tool
+independently. Set `LARP_DIAGNOSTICS=1` for both build and test commands to
+exercise the diagnostics variant.
 
 ## Implemented code
 
@@ -25,20 +27,27 @@ independently using the existing C++ dependency libraries.
 
 ## Verification
 
-Run cpp\test-hle.cmd after building the dump tool. It compares binary
-stdout from the Rust and C++ tools. A supplied manifest replaces the
-synthetic default. A second argument can supply a single raw Opus packet.
+Run `cpp\test-hle.cmd` after building the dump tool. The synthetic fixture
+covers manifest parsing, APU heap address translation, camera modes, DSP
+convolution, APU activate/process commands with a pitch ramp, buffered
+stereo PCM output and flushing, and Win32 attributes for mounted paths.
+The XAsync probe checks manual completion dispatch, retry after a short
+result buffer, exclusive result retrieval by concurrent callers, and
+cancellation of a delayed callback when its queue terminates.
+It invokes the registered Sleep hook. The C++ probe checks caller
+attribution and forwarding to host Sleep through a stand-in GPU callback.
+A supplied manifest replaces the synthetic default. A second argument
+replaces the two default Opus packets with one raw packet.
 
-The default fixture passes byte for byte for manifest parsing, APU heap
-address translation, camera-mode transitions, a 1,024-sample DSP
-convolution, and the decoded 960-sample Opus silence packet.
-
-A generated 440 Hz tone packet produced 960 samples in each decoder.
-618 float samples differed, with maximum absolute error about 5.96e-8.
-The comparison retains exact float bits and reports FAIL for this input.
-The codec probe calls libopus and opus-pure directly. APU command and
-conversion parity, XMA decoding on title inputs, and broader Opus parity
-remain unverified.
+Issue #3 option (b) keeps libopus 1.5.2 with the owner's approval. The test
+compares every non-Opus byte and the Opus frame count exactly. Each Opus
+sample must be finite and within one float32 epsilon (2^-23, approximately
+1.19209e-7 absolute) of Rust. The silence packet matches exactly. The
+generated 440 Hz packet has 960 samples and a maximum absolute error of
+5.96046e-8. Both probes use the decoders directly. Separately, the formats
+dump matched byte for byte on 3,000 generated XMA cases with seed 424242.
+Title XMA, broader Opus coverage, the C++ audio concurrency harness,
+broader XAsync parity, and live GPU wait reporting still need verification.
 
 ## Remaining integration
 
@@ -93,9 +102,10 @@ Not yet ported (Rust file, lines):
   `log_crash`, `locate`, `disable_thread_calls`, `note_title_output`,
   `report_unhandled`; `larp/game/*.hpp` for settings, hooks, prompts).
 
-Known gaps: the LARP_VOICE_LOG diagnostics of apu are not ported; the Rust
-unit tests after audio.rs line 1486 and xasync.rs line 1113 were not read, so
-test parity there is unchecked. Nothing here has run against a title.
+The LARP_VOICE_LOG Opus stream-position diagnostics are ported. The Rust
+audio suite and XAsync block reuse after cancellation still need equivalent
+C++ coverage.
+Nothing here has run against a title.
 
 Notes: use PowerShell for `cpp\build.cmd` and `cpp\larp-hle\check.cmd`
 (Bash hangs on cmd). Edit build.cmd's larp-hle section with small targeted
