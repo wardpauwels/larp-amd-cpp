@@ -1,4 +1,5 @@
 #include <larp/gpu/host.hpp>
+#include <larp/gpu/list.hpp>
 
 namespace larp::gpu {
 namespace {
@@ -15,19 +16,8 @@ HRESULT check_enhanced_barriers(ID3D12Device* device) {
     hr = device->QueryInterface(IID_PPV_ARGS(device10.GetAddressOf()));
     if (FAILED(hr)) return hr;
 
-    ComPtr<ID3D12CommandAllocator> allocator;
-    hr = device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(allocator.GetAddressOf()));
-    if (FAILED(hr)) return hr;
-
-    ComPtr<ID3D12GraphicsCommandList> list;
-    hr = device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr,
-                                   IID_PPV_ARGS(list.GetAddressOf()));
-    if (FAILED(hr)) return hr;
-    hr = list->Close();
-    if (FAILED(hr)) return hr;
-
-    ComPtr<ID3D12GraphicsCommandList7> list7;
-    return list.As(&list7);
+    const auto list = create_closed_list(*device, D3D12_COMMAND_LIST_TYPE_DIRECT);
+    return list ? S_OK : list.error();
 }
 
 HRESULT create_device(IDXGIAdapter1* adapter, ComPtr<ID3D12Device>& device) {
