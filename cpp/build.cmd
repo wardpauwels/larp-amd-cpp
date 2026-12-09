@@ -19,20 +19,6 @@ set LARPDIAG=
 if /i "%LARP_DIAGNOSTICS%"=="1" set LARPDIAG=/DLARP_DIAGNOSTICS
 if /i "%~1"=="hle" goto build_hle
 
-rem --- larp-gpu ---
-if not exist "%OUT%\obj\gpu" mkdir "%OUT%\obj\gpu"
-set "GPUOBJ=%OUT%\obj\gpu"
-set "GPUINC=%SRC%larp-gpu\include"
-set "D3D12MA=%SRC%..\crates\larp-gpu\d3d12ma"
-cl %CXXFLAGS:/Zi=/Z7% %LARPDIAG% /I"%GPUINC%" /c "%SRC%larp-gpu\src\*.cpp" /Fo"%GPUOBJ%\\" || exit /b 1
-cl /nologo /std:c++17 /O2 /MD /EHsc /W0 /c "%D3D12MA%\D3D12MemAlloc.cpp" "%D3D12MA%\shim.cpp" /Fo"%GPUOBJ%\\" || exit /b 1
-cl /nologo /O2 /MD /W0 /TC /c "%D3D12MA%\seh_guard.c" /Fo"%GPUOBJ%\seh_guard.obj" || exit /b 1
-lib /nologo /LTCG /OUT:"%OUT%\larp-gpu.lib" "%GPUOBJ%\barriers.obj" "%GPUOBJ%\cardmem.obj" "%GPUOBJ%\descriptor.obj" "%GPUOBJ%\device.obj" "%GPUOBJ%\dxgi.obj" "%GPUOBJ%\fence.obj" "%GPUOBJ%\frame.obj" "%GPUOBJ%\host.obj" "%GPUOBJ%\list.obj" "%GPUOBJ%\object.obj" "%GPUOBJ%\regions.obj" "%GPUOBJ%\resource.obj" "%GPUOBJ%\root.obj" "%GPUOBJ%\texheap.obj" "%GPUOBJ%\D3D12MemAlloc.obj" "%GPUOBJ%\shim.obj" "%GPUOBJ%\seh_guard.obj" || exit /b 1
-if /i "%~1"=="gpu" (
-    cl %CXXFLAGS% /I"%GPUINC%" "%SRC%tools\gpu-smoke.cpp" "%OUT%\larp-gpu.lib" d3d12.lib dxgi.lib /Fo"%GPUOBJ%\\" /Fd"%OUT%\gpu-smoke.pdb" /Fe"%OUT%\gpu-smoke.exe" || exit /b 1
-    exit /b 0
-)
-
 rem --- larp-pe ---
 cl %CXXFLAGS% /c "%SRC%larp-pe\src\image.cpp" "%SRC%larp-pe\src\implib.cpp" "%SRC%larp-pe\src\layout.cpp" /Fo"%OUT%\obj\\" /Fd"%OUT%\larp-pe.pdb" || exit /b 1
 lib /nologo /LTCG /OUT:"%OUT%\larp-pe.lib" "%OUT%\obj\image.obj" "%OUT%\obj\implib.obj" "%OUT%\obj\layout.obj" || exit /b 1
@@ -48,6 +34,20 @@ set "F=%SRC%larp-formats\src"
 set "FO=%OUT%\obj\formats"
 cl %CXXFLAGS% /I"%SRC%larp-formats\include" /I"%OUT%\gen" /c "%F%\bcpack.cpp" "%F%\gfx.cpp" "%F%\texture.cpp" "%F%\xma.cpp" /Fo"%FO%\\" /Fd"%OUT%\larp-formats.pdb" || exit /b 1
 lib /nologo /LTCG /OUT:"%OUT%\larp-formats.lib" "%FO%\bcpack.obj" "%FO%\gfx.obj" "%FO%\texture.obj" "%FO%\xma.obj" || exit /b 1
+
+rem --- larp-gpu ---
+if not exist "%OUT%\obj\gpu" mkdir "%OUT%\obj\gpu"
+set "GPUOBJ=%OUT%\obj\gpu"
+set "GPUINC=%SRC%larp-gpu\include"
+set "D3D12MA=%SRC%..\crates\larp-gpu\d3d12ma"
+cl %CXXFLAGS:/Zi=/Z7% %LARPDIAG% /I"%GPUINC%" /I"%SRC%larp-formats\include" /c "%SRC%larp-gpu\src\*.cpp" /Fo"%GPUOBJ%\\" || exit /b 1
+cl /nologo /std:c++17 /O2 /MD /EHsc /W0 /c "%D3D12MA%\D3D12MemAlloc.cpp" "%D3D12MA%\shim.cpp" /Fo"%GPUOBJ%\\" || exit /b 1
+cl /nologo /O2 /MD /W0 /TC /c "%D3D12MA%\seh_guard.c" /Fo"%GPUOBJ%\seh_guard.obj" || exit /b 1
+lib /nologo /LTCG /OUT:"%OUT%\larp-gpu.lib" "%GPUOBJ%\barriers.obj" "%GPUOBJ%\cardmem.obj" "%GPUOBJ%\descriptor.obj" "%GPUOBJ%\device.obj" "%GPUOBJ%\dxgi.obj" "%GPUOBJ%\fence.obj" "%GPUOBJ%\frame.obj" "%GPUOBJ%\host.obj" "%GPUOBJ%\list.obj" "%GPUOBJ%\object.obj" "%GPUOBJ%\regions.obj" "%GPUOBJ%\resource.obj" "%GPUOBJ%\resource_layout.obj" "%GPUOBJ%\root.obj" "%GPUOBJ%\texheap.obj" "%GPUOBJ%\D3D12MemAlloc.obj" "%GPUOBJ%\shim.obj" "%GPUOBJ%\seh_guard.obj" || exit /b 1
+if /i "%~1"=="gpu" (
+    cl %CXXFLAGS% /I"%GPUINC%" "%SRC%tools\gpu-smoke.cpp" "%OUT%\larp-gpu.lib" "%OUT%\larp-formats.lib" d3d12.lib dxgi.lib /Fo"%GPUOBJ%\\" /Fd"%OUT%\gpu-smoke.pdb" /Fe"%OUT%\gpu-smoke.exe" || exit /b 1
+    exit /b 0
+)
 
 rem --- larp-core ---
 rem i18n.cpp includes the message catalogs, generated from locales\*.json.

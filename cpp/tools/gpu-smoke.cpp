@@ -9,6 +9,7 @@
 #include <larp/gpu/list.hpp>
 #include <larp/gpu/regions.hpp>
 #include <larp/gpu/resource.hpp>
+#include <larp/gpu/resource_layout.hpp>
 #include <larp/gpu/root.hpp>
 #include <larp/gpu/texheap.hpp>
 
@@ -183,6 +184,49 @@ bool check_title_frame_and_allocator() {
            wait(device, 1, 0, nullptr, 2, &token) == S_FALSE && token == first + 1 &&
            larp::gpu::frame::current() == first + 1 &&
            statistics(device, token, 0, &count, nullptr) == S_OK && count == 0;
+}
+
+bool check_title_resource_layouts() {
+    namespace resource = larp::gpu::resource;
+    const auto* device = larp::gpu::device::title_device();
+
+    resource::ResourceDesc buffer{};
+    buffer.dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    buffer.width = 65537;
+    const auto allocate = std::bit_cast<decltype(&resource::allocation_info2)>(device->table[108]);
+    std::array<resource::ResourceDesc1, 2> resources{{{buffer, {}}, {buffer, {}}}};
+    resources[1].desc.width = 1;
+    resources[1].desc.alignment = 262144;
+    std::array<D3D12_RESOURCE_ALLOCATION_INFO1, 2> each{};
+    D3D12_RESOURCE_ALLOCATION_INFO allocation{};
+    if (allocate(&allocation, device, 0, 2, resources.data(), each.data()) != &allocation ||
+        allocation.SizeInBytes != 327680 || allocation.Alignment != 262144 ||
+        each[0].Offset != 0 || each[0].SizeInBytes != 131072 || each[1].Offset != 262144) return false;
+
+    resource::ResourceDesc texture{};
+    texture.dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    texture.width = 7;
+    texture.height = 5;
+    texture.depth_or_array_size = 1;
+    texture.mip_levels = 2;
+    texture.format = DXGI_FORMAT_BC1_UNORM;
+    texture.sample_count = 1;
+    const auto size = resource::footprint(texture);
+    if (!size || size->Alignment != 4096 || size->SizeInBytes != 4096) return false;
+
+    std::array<D3D12_PLACED_SUBRESOURCE_FOOTPRINT, 3> layouts{};
+    std::array<UINT, 3> rows{};
+    std::array<UINT64, 3> row_sizes{};
+    UINT64 total = 0;
+    const auto footprints = std::bit_cast<decltype(&resource::copyable_footprints)>(device->table[38]);
+    footprints(device, &texture, 0, 2, 13, layouts.data(), rows.data(), row_sizes.data(), &total);
+    if (total != 1019 || layouts[0].Offset != 512 || layouts[1].Offset != 1024 ||
+        layouts[0].Footprint.Width != 8 || layouts[0].Footprint.Height != 8 ||
+        layouts[0].Footprint.RowPitch != 256 || rows[0] != 2 || rows[1] != 1 ||
+        row_sizes[0] != 16 || row_sizes[1] != 8) return false;
+    footprints(device, &texture, 2, 1, 0, layouts.data(), rows.data(), row_sizes.data(), &total);
+    constexpr UINT64 invalid = (std::numeric_limits<UINT64>::max)();
+    return total == invalid && layouts[0].Offset == invalid && row_sizes[0] == invalid;
 }
 
 bool check_title_fence() {
@@ -512,7 +556,11 @@ int main() {
         return 1;
     }
     if (!check_title_device() || !check_title_dxgi() || !check_title_root_signature()) {
-        std::fputs("FAIL: title device, DXGI, root signature, and fence ABI, frame pacing, and title allocators\n", stderr);
+        std::fputs("FAIL: title device, DXGI, root signature, and fence ABI, frame pacing, title allocators, and resource footprints\n", stderr);
+        return 1;
+    }
+    if (!check_title_resource_layouts()) {
+        std::fputs("FAIL: console resource footprints\n", stderr);
         return 1;
     }
     if (!check_title_frame_and_allocator()) {
@@ -531,5 +579,5 @@ int main() {
         std::fputs("FAIL: D3D12 debug validation\n", stderr);
         return 1;
     }
-    std::puts("PASS: D3D12 host creation, buffer copy, dynamic descriptor slots, barrier layouts, graphics region ranges, card memory budgeting, texture placement, rendered texture readback, fence notifications, and title device, DXGI, root signature, and fence ABI, frame pacing, and title allocators");
+    std::puts("PASS: D3D12 host creation, buffer copy, dynamic descriptor slots, barrier layouts, graphics region ranges, card memory budgeting, texture placement, rendered texture readback, fence notifications, and title device, DXGI, root signature, and fence ABI, frame pacing, title allocators, and resource footprints");
 }

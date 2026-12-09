@@ -3,6 +3,7 @@
 #include <larp/gpu/fence.hpp>
 #include <larp/gpu/frame.hpp>
 #include <larp/gpu/list.hpp>
+#include <larp/gpu/resource_layout.hpp>
 #include <larp/gpu/root.hpp>
 
 #include <d3d12.h>
@@ -119,7 +120,10 @@ const auto functions = [] {
     table[13] = method(check_feature_support);
     table[15] = method(descriptor_increment);
     table[16] = method(root::create);
+    table[25] = method(resource::allocation_info);
+    table[26] = method(resource::custom_heap_properties);
     table[36] = method(create_title_fence);
+    table[38] = method(resource::copyable_footprints);
     table[57] = method(unknown_pipeline);
     table[67] = method(unknown_pipeline);
     table[69] = method(ignore);
@@ -127,6 +131,7 @@ const auto functions = [] {
     table[79] = method(frame::schedule);
     table[80] = method(frame::wait);
     table[81] = method(frame::statistics);
+    table[108] = method(resource::allocation_info2);
     return table;
 }();
 
