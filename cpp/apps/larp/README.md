@@ -66,5 +66,4 @@ Next, in order: `subrender`, `copyback`, `pieces` (loader and game headers exist
 then `mips`, `heap_events` and the rest of `hooks` (need `larp-hle`/`larp-gpu`
 interfaces), then `run`, `census`, `translate`. `census.cpp`, `hooks.cpp`, `run.cpp`,
 `title_dlls.cpp`, `translate.cpp`, `shader*.cpp` and `agility.cpp` were written by
-another session; check with it before overlapping. Nothing is committed; the files
-are staged.
+another session; check with it before overlapping. Committed in 1038150.

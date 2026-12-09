@@ -26,7 +26,7 @@ and entry points exercised by that check.
 | larp-core | Ported config, paths, policy, locales, input helpers, errors and logging. | Dump parity recorded for release and diagnostics. Logging and locale differences are documented below. [Details](#larp-core) |
 | larp-tracy | Ported profiling wrappers and the enabled/disabled client builds. | Standalone comparisons include profiler events. Full-app profiling configuration still needs coverage. [Details](#larp-tracy) |
 | larp-pipeline | Ported converter cache, BLAKE3 keys and cache writes. | Standalone cache and diagnostics parity recorded. The GPU pipeline callers still need integration. [Details](#larp-pipeline) |
-| larp-shader | Partial port with DXBC/DXIL, BVH, GFX10, native programs, IR, structuring, resource and I/O analysis, and DXIL emission code. | Container and constant parity recorded. GFX10/native/SSA comparisons are wired up. Emitted-shader parity, validation and host pipeline checks remain open. [Details](#larp-shader) |
+| larp-shader | Partial port with DXBC/DXIL, BVH, GFX10, native programs, IR, structuring, resource and I/O analysis, and DXIL emission code. | Container and constant parity recorded. GFX10/native/SSA comparisons are wired up. Emitted-shader parity matches Rust on all 19,076 shaders of the amd-4.6 bundle, including DXIL bytes and host bindings. DXIL validation and host pipeline checks remain open. [Details](#larp-shader) |
 | larp-loader | Ported image preparation, relocations and imports, TLS/thread handling, detours and crash support. | `cpp\test-loader.cmd` prints PASS: prepare, mapped-image search/move, console emulation, detours match Rust. Live title execution, thunks and crash reports unverified. [Details](#larp-loader) |
 | larp-game | Ported build identification, hook/mip/subrender tables, settings, SGD5, key-cap and PlayStation prompt redraws, GDI fonts and the hook (`install.cpp` places it through larp-loader). | `cpp\test-game.cmd` prints PASS (seed 424242): tables, SGD5, prompt redraws, font outlines and hook request handling match Rust byte for byte on generated cases. Real title files, `hook::install` on a real image and the title offsets remain unverified. [Details](#larp-game) |
 | larp-gpu | C++ crate pending. | The Rust D3D12 backend still provides graphics, presentation and GPU memory services. See the [GPU work](#gpu-work) below. |
@@ -48,9 +48,11 @@ areas:
 
 ### Cutover checklist
 
-- [ ] Restore a clean full C++ build. The local workspace build log records
-  MSVC C1902 in `larp-shader`. An isolated HLE build produced its archive and
-  dump tool. The current workspace build was not rerun for this snapshot.
+- [ ] Restore a clean full C++ build. `cpp\build.cmd` now passes `/FS` for the
+  `larp-shader` and `larp-game` compiles; an older log recorded MSVC C1902 there,
+  which has not been rerun since. `apps/larp` still writes `larp-app.pdb` without
+  `/FS` (C1041). An isolated HLE build produced its archive and dump tool. The
+  full workspace build was not rerun for this snapshot.
 - [ ] Link the loader, HLE and GPU runtime into the application. Exercise
   title startup, import resolution and `census`, cache setup and title hooks,
   execution, shutdown and crash reporting.
@@ -104,7 +106,7 @@ also needs equivalent coverage for the C++ audio path.
 
 Status (2026-12-09): the whole crate is ported (`cpp/larp-loader`, one public
 header `include/larp/loader/loader.hpp`, sources in `src/`) and the
-Rust/C++ comparison passes. Nothing is committed; the files are staged.
+Rust/C++ comparison passes. Committed in 1038150.
 
 Build: `cpp\build.cmd` builds Zydis 4.1.1 + Zycore (`out\zydis.lib`, in place
 of iced-x86), `out\larp-loader.lib` (C++ plus `replay.asm` and `after.asm`,
@@ -407,5 +409,5 @@ Status (2026-12-09): ported and checked, apart from what needs the game.
   (`KNOWN_BUILDS`) need the game; link larp-loader into the game-dump tool when its
   library exists and add a check that uses a mapped image. `early_pipelines/*.txt`
   is not referenced by the Rust crate and was not ported. The full `cpp\build.cmd`
-  was last stopped by other sections (larp-shader C1902, larp-hle PDB /FS), not
-  larp-game, which builds on its own.
+  was last stopped by other sections (an older larp-shader C1902, the apps/larp
+  PDB without `/FS`), not larp-game, which builds on its own.

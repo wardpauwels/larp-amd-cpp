@@ -2,8 +2,9 @@
 
 The port is in progress. The HLE section in cpp/build.cmd builds the static
 archive, libopus 1.5.2, and the standalone C++ dump tool.
-The workspace build stopped before HLE in larp-shader with MSVC C1902
-(program database manager mismatch). The HLE section can be checked
+An older workspace build stopped before HLE in larp-shader with MSVC C1902
+(program database manager mismatch). `build.cmd` now passes `/FS` there, but
+that build has not been rerun since. The HLE section can be checked
 independently using the existing C++ dependency libraries.
 
 ## Implemented code
