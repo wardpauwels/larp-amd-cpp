@@ -119,6 +119,28 @@ fn main() {
             println!("srv {} {} {}", descriptor[0], descriptor[1], descriptor[2]);
         }
 
+        let placed: extern "system" fn(*const Object, *const u32, *const u32, u64) =
+            std::mem::transmute(*table.add(70));
+        let mut placed_buffer = [0; 14];
+        placed_buffer[..5].copy_from_slice(&[1, 0xabcdef00, 0, 0, 4096]);
+        let mut placed_desc = [0; 16];
+        placed_desc[..12].copy_from_slice(&[
+            39, 1, 5768, 0x87654321, 0, 0, 32, 0, 1, 0xdeadbeef, 0x76543210, 0x45,
+        ]);
+        placed(title, placed_buffer.as_ptr(), placed_desc.as_ptr(), handle);
+        println!(
+            "placed {} {} {}",
+            descriptor[0], descriptor[1], descriptor[2]
+        );
+        placed_desc[3] = 0;
+        placed_desc[9] = 0;
+        placed_buffer[1] = 0;
+        placed(title, placed_buffer.as_ptr(), placed_desc.as_ptr(), handle);
+        println!(
+            "placed {} {} {}",
+            descriptor[0], descriptor[1], descriptor[2]
+        );
+
         let texture = Desc {
             dimension: 3,
             width: 7,

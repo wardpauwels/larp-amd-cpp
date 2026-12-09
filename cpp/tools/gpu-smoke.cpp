@@ -1,3 +1,5 @@
+#include <d3dcompiler.h>
+
 #include <larp/gpu/barriers.hpp>
 #include <larp/gpu/cardmem.hpp>
 #include <larp/gpu/descriptor.hpp>
@@ -708,6 +710,233 @@ bool submit_title_texture_copy(const larp::gpu::object::Object* dest, const larp
     return true;
 }
 
+bool check_mirrored_descriptors(const larp::gpu::object::Object* texture_object) {
+    namespace object = larp::gpu::object;
+    namespace resources = larp::gpu::resource;
+    namespace descriptors = larp::gpu::descriptors;
+    using Microsoft::WRL::ComPtr;
+    using Release = UINT (WINAPI*)(const object::Object*);
+    const auto release = [](const object::Object* value) {
+        if (value) std::bit_cast<Release>(value->table[2])(value);
+    };
+    using Ref = std::unique_ptr<const object::Object, decltype(release)>;
+    const auto host = larp::gpu::title_host();
+    if (!host) return false;
+    auto& device = *(*host)->device.Get();
+    const auto* title = larp::gpu::device::title_device();
+    const auto view_heap = std::bit_cast<decltype(&descriptors::create_heap)>(title->table[14]);
+    const auto at_address = std::bit_cast<decltype(&resources::create_at_address)>(title->table[133]);
+    const auto srv = std::bit_cast<decltype(&descriptors::create_srv)>(title->table[18]);
+    const auto cbv = std::bit_cast<decltype(&descriptors::create_cbv)>(title->table[17]);
+    const auto sampler = std::bit_cast<decltype(&descriptors::create_sampler_x)>(title->table[61]);
+    const object::Iid heap_id{__uuidof(ID3D12DescriptorHeap)};
+    const object::Iid buffer_id{__uuidof(ID3D12Resource)};
+    struct HeapInput {
+        descriptors::HeapDesc desc;
+        UINT64 address = 0;
+        UINT64 size = 0;
+    };
+    constexpr HeapInput view_desc{{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 3, 1, 0}};
+    constexpr HeapInput sampler_desc{{D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 1, 1, 0}};
+    const object::Object* output = nullptr;
+    if (view_heap(title, &view_desc.desc, &heap_id, &output) != S_OK) return false;
+    const Ref views(output, release);
+    if (view_heap(title, &sampler_desc.desc, &heap_id, &output) != S_OK) return false;
+    const Ref samplers(output, release);
+    UINT cpu_value = 23;
+    const resources::ResourceDesc buffer_desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, sizeof(cpu_value)};
+    if (at_address(title, reinterpret_cast<UINT64>(&cpu_value), &buffer_desc, 0, nullptr, &buffer_id, &output) != S_OK) {
+        return false;
+    }
+    const Ref cpu_buffer(output, release);
+    const auto base = std::bit_cast<UINT64 (WINAPI*)(const object::Object*)>(views->table[9]);
+    const auto view = base(views.get());
+
+    D3D12_SHADER_RESOURCE_VIEW_DESC texture_srv{};
+    texture_srv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    texture_srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    texture_srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    texture_srv.Texture2D.MipLevels = 1;
+    auto texture_words = std::bit_cast<std::array<UINT, 10>>(texture_srv);
+    srv(title, texture_object, texture_words.data(), view);
+
+    D3D12_SHADER_RESOURCE_VIEW_DESC raw_srv{};
+    raw_srv.Format = DXGI_FORMAT_R32_TYPELESS;
+    raw_srv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+    raw_srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    raw_srv.Buffer.NumElements = 1;
+    raw_srv.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+    const auto raw_words = std::bit_cast<std::array<UINT, 10>>(raw_srv);
+    srv(title, cpu_buffer.get(), raw_words.data(), view + 32);
+
+    alignas(256) UINT addend = 7;
+    const auto address = reinterpret_cast<UINT64>(&addend);
+    const std::array<UINT, 4> constant_words{static_cast<UINT>(address), static_cast<UINT>(address >> 32), sizeof(addend), 0};
+    cbv(title, constant_words.data(), view + 64);
+    std::array<UINT, 27> sampler_words{};
+    sampler_words[6] = sampler_words[7] = sampler_words[8] = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    sampler_words[16] = D3D12_COMPARISON_FUNC_NEVER;
+    sampler(title, sampler_words.data(), base(samplers.get()));
+
+    constexpr char shader[] = R"(
+Texture2D<float4> image : register(t0);
+ByteAddressBuffer numbers : register(t1);
+ByteAddressBuffer strides : register(t2);
+cbuffer Constants : register(b0) { uint extra; };
+SamplerState sample_image : register(s0);
+RWByteAddressBuffer result : register(u0);
+[numthreads(1,1,1)] void main() {
+    float red = image.SampleLevel(sample_image, float2(0.25, 0.25), 0).r;
+    result.Store(0, numbers.Load(0) + strides.Load(4) + extra + uint(red * 255.0 + 0.5));
+}
+)";
+    ComPtr<ID3DBlob> code, error, serialized;
+    if (FAILED(D3DCompile(shader, sizeof(shader) - 1, nullptr, nullptr, nullptr, "main", "cs_5_1",
+                         0, 0, code.GetAddressOf(), error.GetAddressOf()))) return false;
+    const D3D12_DESCRIPTOR_RANGE ranges[]{
+        {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 0, 0, 0},
+        {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 0, 0, 2},
+        {D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, 1, 0, 0, 0},
+    };
+    D3D12_ROOT_PARAMETER parameters[4]{};
+    parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    parameters[0].DescriptorTable = {2, ranges};
+    parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    parameters[1].DescriptorTable = {1, ranges + 2};
+    parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    parameters[2].Descriptor = {0, 0};
+    parameters[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    parameters[3].Descriptor = {2, 0};
+    const D3D12_ROOT_SIGNATURE_DESC root_desc{4, parameters, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+    if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(),
+                                           error.ReleaseAndGetAddressOf()))) return false;
+    ComPtr<ID3D12RootSignature> root;
+    if (FAILED(device.CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
+                                          IID_PPV_ARGS(root.GetAddressOf())))) return false;
+    D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc{};
+    pipeline_desc.pRootSignature = root.Get();
+    pipeline_desc.CS = {code->GetBufferPointer(), code->GetBufferSize()};
+    ComPtr<ID3D12PipelineState> pipeline;
+    if (FAILED(device.CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(pipeline.GetAddressOf())))) return false;
+
+    constexpr D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT, D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+                                        D3D12_MEMORY_POOL_UNKNOWN, 1, 1};
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Width = 4;
+    desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
+    desc.SampleDesc.Count = 1;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    ComPtr<ID3D12Resource> target;
+    if (FAILED(device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                              nullptr, IID_PPV_ARGS(target.GetAddressOf())))) return false;
+    const auto readback = larp::gpu::create_readback_buffer(**host, 4);
+    const auto texture = resources::host_texture(texture_object);
+    if (!readback || !texture) return false;
+
+    const auto title_allocator = std::bit_cast<decltype(&larp::gpu::create_title_allocator)>(title->table[9]);
+    const auto title_list = std::bit_cast<decltype(&larp::gpu::create_title_list)>(title->table[12]);
+    const object::Iid allocator_iid{__uuidof(ID3D12CommandAllocator)};
+    const object::Iid list_iid{__uuidof(ID3D12GraphicsCommandList)};
+    if (title_allocator(title, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator_iid, &output) != S_OK) return false;
+    const Ref title_alloc(output, release);
+    if (title_list(title, 0, D3D12_COMMAND_LIST_TYPE_DIRECT, title_alloc.get(), nullptr, &list_iid, &output) != S_OK) {
+        return false;
+    }
+    const Ref command(output, release);
+    const auto set_heaps = std::bit_cast<void (WINAPI*)(const object::Object*, UINT, const object::Object* const*)>(
+        command->table[32]);
+    const object::Object* const title_heaps[]{samplers.get(), views.get()};
+    set_heaps(command.get(), 2, title_heaps);
+    const auto close = std::bit_cast<HRESULT (WINAPI*)(const object::Object*)>(command->table[9]);
+    const auto reset = std::bit_cast<HRESULT (WINAPI*)(const object::Object*, const object::Object*, const object::Object*)>(
+        command->table[10]);
+    if (close(command.get()) != S_OK) return false;
+    auto recorded = larp::gpu::take_title_list(command.get());
+    if (reset(command.get(), title_alloc.get(), nullptr) != S_OK) return false;
+
+    const auto dispatch = [&](UINT expected) {
+        const auto bound_views = descriptors::bind_shader_heap(recorded.heaps[0].get());
+        const auto bound_samplers = descriptors::bind_shader_heap(recorded.heaps[1].get());
+        if (!bound_views || !bound_samplers) return false;
+        const auto limits = descriptors::shader_heap_limits();
+        if (bound_views->heap->GetDesc().NumDescriptors != limits.views ||
+            bound_samplers->heap->GetDesc().NumDescriptors != limits.samplers ||
+            bound_views->mirrored != 3 || bound_samplers->mirrored != 1 ||
+            bound_views->staged_base != limits.title_end + 1 + (1u << 17) ||
+            !bound_views->slot_strides || !bound_views->slot_shifts || !bound_views->dynamic_slots ||
+            bound_samplers->dynamic_slots) return false;
+        const auto dynamic = bound_views->dynamic_slots->take(1);
+        if (!dynamic || *dynamic < limits.title_end + 2 || *dynamic >= bound_views->staged_base ||
+            !bound_views->dynamic_slots->release(*dynamic, 1).empty()) return false;
+
+        constexpr auto queue_type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+        ComPtr<ID3D12CommandAllocator> allocator;
+        if (FAILED(device.CreateCommandAllocator(queue_type, IID_PPV_ARGS(allocator.GetAddressOf())))) return false;
+        const auto native = larp::gpu::create_closed_list(device, queue_type);
+        if (!native || FAILED((*native)->Reset(allocator.Get(), pipeline.Get()))) return false;
+        auto& list = *native->Get();
+        const auto bracket = larp::gpu::bracket_texture(*(*texture)->texture.Get(), {}, D3D12_BARRIER_LAYOUT_RENDER_TARGET,
+                                                       D3D12_BARRIER_ACCESS_SHADER_RESOURCE);
+        D3D12_BARRIER_GROUP group{};
+        group.Type = D3D12_BARRIER_TYPE_TEXTURE;
+        group.NumBarriers = 1;
+        group.pTextureBarriers = &bracket[0];
+        list.Barrier(1, &group);
+        ID3D12DescriptorHeap* const heaps[]{bound_views->heap, bound_samplers->heap};
+        list.SetDescriptorHeaps(2, heaps);
+        list.SetComputeRootSignature(root.Get());
+        const auto gpu_view = bound_views->title_gpu(view);
+        const auto gpu_sampler = bound_samplers->title_gpu(base(samplers.get()));
+        if (!gpu_view || !gpu_sampler || bound_views->title_gpu(view + 1) || bound_views->title_gpu(view + 96)) return false;
+        list.SetComputeRootDescriptorTable(0, *gpu_view);
+        list.SetComputeRootDescriptorTable(1, *gpu_sampler);
+        list.SetComputeRootUnorderedAccessView(2, target->GetGPUVirtualAddress());
+        list.SetComputeRootShaderResourceView(3, bound_views->slot_strides);
+        list.Dispatch(1, 1, 1);
+        group.pTextureBarriers = &bracket[1];
+        list.Barrier(1, &group);
+        D3D12_RESOURCE_BARRIER target_barrier{};
+        target_barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        target_barrier.Transition = {target.Get(), 0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE};
+        list.ResourceBarrier(1, &target_barrier);
+        list.CopyBufferRegion(readback->Get(), 0, target.Get(), 0, 4);
+        std::swap(target_barrier.Transition.StateBefore, target_barrier.Transition.StateAfter);
+        list.ResourceBarrier(1, &target_barrier);
+        if (FAILED(list.Close()) || FAILED(larp::gpu::submit_host_list((*host)->direct, list))) return false;
+        constexpr D3D12_RANGE read{0, 4}, empty{0, 0};
+        void* data = nullptr;
+        if (FAILED((*readback)->Map(0, &read, &data))) return false;
+        UINT actual = 0;
+        std::memcpy(&actual, data, sizeof(actual));
+        (*readback)->Unmap(0, &empty);
+        return actual == expected;
+    };
+    if (!dispatch(286)) return false;
+    addend = 8;
+    cpu_value = 24;
+    auto buffer_words = std::bit_cast<std::array<UINT, 14>>(buffer_desc);
+    const auto placed_srv = std::bit_cast<decltype(&descriptors::create_placed_srv)>(title->table[70]);
+    std::array<UINT, 16> placed_words{};
+    std::copy(raw_words.begin(), raw_words.end(), placed_words.begin());
+    const auto buffer_address = reinterpret_cast<UINT64>(&cpu_value);
+    placed_words[10] = static_cast<UINT>(buffer_address);
+    placed_words[11] = static_cast<UINT>(buffer_address >> 32);
+    placed_srv(title, buffer_words.data(), placed_words.data(), view + 32);
+    resources::ResourceDesc texture_desc{};
+    const auto get_desc = std::bit_cast<void (WINAPI*)(const object::Object*, resources::ResourceDesc*)>(texture_object->table[10]);
+    const auto gpu_address = std::bit_cast<UINT64 (WINAPI*)(const object::Object*)>(texture_object->table[11]);
+    get_desc(texture_object, &texture_desc);
+    const auto texture_address = gpu_address(texture_object);
+    auto texture_desc_words = std::bit_cast<std::array<UINT, 14>>(texture_desc);
+    std::copy(texture_words.begin(), texture_words.end(), placed_words.begin());
+    placed_words[10] = static_cast<UINT>(texture_address);
+    placed_words[11] = static_cast<UINT>(texture_address >> 32);
+    placed_srv(title, texture_desc_words.data(), placed_words.data(), view);
+    return dispatch(288);
+}
+
 bool check_texture_barriers() {
     namespace object = larp::gpu::object;
     namespace resources = larp::gpu::resource;
@@ -753,6 +982,7 @@ bool check_texture_barriers() {
     const auto list = larp::gpu::create_closed_list(device, type);
     if (!list || FAILED((*list)->Reset(allocator.Get(), nullptr))) return false;
     if (!submit_title_texture_copy(dest.get(), source.get())) return false;
+    if (larp::gpu::device::newer() && !check_mirrored_descriptors(dest.get())) return false;
     const auto& layouts = (*src_texture)->subresources;
     if (layouts.size() != 2 || layouts[0] != D3D12_BARRIER_LAYOUT_RENDER_TARGET ||
         layouts[1] != D3D12_BARRIER_LAYOUT_GENERIC_READ) return false;

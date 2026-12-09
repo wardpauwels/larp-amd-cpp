@@ -42,6 +42,15 @@ int main() {
         std::printf("srv %u %u %u\n", descriptor[0], descriptor[1], descriptor[2]);
     }
 
+    const auto placed = std::bit_cast<decltype(&larp::gpu::descriptors::create_placed_srv)>(title->table[70]);
+    std::array<UINT, 14> placed_buffer{1, 0xabcdef00u, 0, 0, 4096};
+    std::array<UINT, 16> placed_desc{39, 1, 5768, 0x87654321u, 0, 0, 32, 0, 1, 0xdeadbeefu, 0x76543210u, 0x45};
+    placed(title, placed_buffer.data(), placed_desc.data(), reinterpret_cast<UINT64>(descriptor.data()));
+    std::printf("placed %u %u %u\n", descriptor[0], descriptor[1], descriptor[2]);
+    placed_desc[3] = placed_desc[9] = placed_buffer[1] = 0;
+    placed(title, placed_buffer.data(), placed_desc.data(), reinterpret_cast<UINT64>(descriptor.data()));
+    std::printf("placed %u %u %u\n", descriptor[0], descriptor[1], descriptor[2]);
+
     resource::ResourceDesc texture{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 7, 5, 1, 2, DXGI_FORMAT_BC1_UNORM, 1, 0, 0, 0};
     std::array<D3D12_PLACED_SUBRESOURCE_FOOTPRINT, 3> layouts{};
     std::array<UINT, 3> rows{};

@@ -43,6 +43,23 @@ class Retained {
 public:
     Retained() = default;
     explicit Retained(const Object* value) : value_(value) { if (value_) add_ref(value_); }
+    // Used by registries whose lock protects the allocation until final
+    // release, but where the last owner may already have dropped its count.
+    static Retained try_acquire(const Object* value) {
+        Retained result;
+        if (!value) return result;
+        auto refs = value->refs.load(std::memory_order_acquire);
+        while (refs != 0) {
+            if (value->refs.compare_exchange_weak(refs, refs + 1, std::memory_order_acq_rel)) {
+                result.value_ = value;
+                break;
+            }
+        }
+        return result;
+    }
+
+    [[nodiscard]] const Object* get() const { return value_; }
+
     Retained(const Retained&) = delete;
     Retained& operator=(const Retained&) = delete;
     Retained(Retained&& other) noexcept : value_(std::exchange(other.value_, nullptr)) {}

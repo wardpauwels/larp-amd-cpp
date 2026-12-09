@@ -97,6 +97,8 @@ using UploadBlocks = std::vector<std::unique_ptr<unsigned char[]>>;
 struct TitleRecording {
     std::vector<ListStep> steps;
     std::shared_ptr<const UploadBlocks> uploads;
+    // The title's current CBV/SRV/UAV and sampler heaps, by D3D12 heap kind.
+    std::array<object::Retained, 2> heaps;
 };
 
 struct TitleListDesc {

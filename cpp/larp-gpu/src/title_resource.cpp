@@ -10,6 +10,7 @@
 #include <cstring>
 #include <expected>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -96,6 +97,17 @@ struct Resource {
     HRESULT host_status = E_FAIL;
 };
 
+std::mutex textures_mutex;
+std::multimap<UINT64, const Resource*> textures;
+
+void remove_texture(const Resource& resource) {
+    if (resource.desc.dimension == D3D12_RESOURCE_DIMENSION_BUFFER) return;
+    std::scoped_lock lock(textures_mutex);
+    const auto [first, last] = textures.equal_range(resource.address);
+    const auto found = std::find_if(first, last, [&](const auto& entry) { return entry.second == &resource; });
+    if (found != last) textures.erase(found);
+}
+
 static_assert(offsetof(Heap, object) == 0);
 static_assert(offsetof(Resource, object) == 0);
 
@@ -117,7 +129,10 @@ UINT WINAPI release(const Object* self) {
     const auto previous = object::drop_reference(self);
     if (previous == 1) {
         object::clear_private_data(self);
-        if constexpr (std::is_same_v<T, Resource>) descriptors::forget_resource(self);
+        if constexpr (std::is_same_v<T, Resource>) {
+            remove_texture(*reinterpret_cast<const Resource*>(self));
+            descriptors::forget_resource(self);
+        }
         delete reinterpret_cast<const T*>(self);
     }
     return previous == 0 ? 0 : previous - 1;
@@ -288,10 +303,14 @@ HRESULT make_resource(const ResourceDesc& desc, D3D12_HEAP_PROPERTIES heap, UINT
     if (!out) return S_FALSE;
 
     try {
-        auto* made = new Resource{{resource_functions.data()}, desc, heap, heap_flags, std::move(memory),
-                                  std::move(placement), address, layout,
-                                  clear ? std::optional(*clear) : std::nullopt, {casts.begin(), casts.end()}};
-        return object::answer(&made->object, out);
+        auto made = std::unique_ptr<Resource>(new Resource{{resource_functions.data()}, desc, heap, heap_flags,
+            std::move(memory), std::move(placement), address, layout,
+            clear ? std::optional(*clear) : std::nullopt, {casts.begin(), casts.end()}});
+        if (desc.dimension != D3D12_RESOURCE_DIMENSION_BUFFER) {
+            std::scoped_lock lock(textures_mutex);
+            textures.emplace(address, made.get());
+        }
+        return object::answer(&made.release()->object, out);
     } catch (const std::bad_alloc&) {
         *out = nullptr;
         return E_OUTOFMEMORY;
@@ -372,6 +391,22 @@ std::optional<BufferBytes> buffer_bytes(const Object* resource) {
     const auto& buffer = *reinterpret_cast<const Resource*>(resource);
     if (buffer.desc.dimension != D3D12_RESOURCE_DIMENSION_BUFFER) return std::nullopt;
     return BufferBytes{buffer.address, buffer.desc.width};
+}
+
+object::Retained find_title_texture(UINT64 address, const ResourceDesc& desc) {
+    std::scoped_lock lock(textures_mutex);
+    const auto [first, last] = textures.equal_range(address);
+    auto entry = last;
+    while (entry != first) {
+        const auto* candidate = (--entry)->second;
+        const auto& shape = candidate->desc;
+        if (shape.dimension != desc.dimension || shape.width != desc.width || shape.height != desc.height ||
+            shape.depth_or_array_size != desc.depth_or_array_size || shape.mip_levels != desc.mip_levels ||
+            shape.format != desc.format || shape.sample_count != desc.sample_count || shape.layout != desc.layout) continue;
+        auto found = object::Retained::try_acquire(&candidate->object);
+        if (found.get()) return found;
+    }
+    return {};
 }
 
 UINT format_family(UINT format) {

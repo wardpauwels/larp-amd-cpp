@@ -76,6 +76,7 @@ struct TitleList {
     std::mutex mutex;
     std::shared_ptr<UploadBlocks> uploads;
     std::vector<ListStep> steps;
+    std::array<object::Retained, 2> heaps;
     HRESULT record_status = S_OK;
     bool closed = false;
 
@@ -145,6 +146,7 @@ HRESULT WINAPI reset(const Object* self, const Object* allocator, const Object*)
     std::scoped_lock lock(recording.mutex);
     recording.steps.clear();
     recording.uploads.reset();
+    recording.heaps = {};
     recording.record_status = S_OK;
     recording.closed = false;
     return S_OK;
@@ -361,6 +363,18 @@ void WINAPI clear_dsv(const Object* self, UINT64 handle, UINT flags, float depth
     if (flags & 3u) record_clear(self, handle, count, rects, true, nullptr, flags & 3u, depth, stencil);
 }
 
+void WINAPI set_descriptor_heaps(const Object* self, UINT count, const Object* const* supplied) {
+    auto& recording = list(self);
+    std::scoped_lock lock(recording.mutex);
+    if (recording.closed) return;
+    std::array<object::Retained, 2> heaps;
+    for (UINT index = 0; supplied && index < count; ++index) {
+        const auto kind = descriptors::shader_heap_kind(supplied[index]);
+        if (kind) heaps[*kind] = object::Retained(supplied[index]);
+    }
+    recording.heaps = std::move(heaps);
+}
+
 void WINAPI write32(const Object* self, UINT64 address, UINT value, UINT, UINT) {
     record(self, MemoryWrite{address, value, 4, 0});
 }
@@ -410,6 +424,7 @@ const auto make_functions = [](bool newer) {
     set(16, method(copy_texture_region));
     set(17, method(copy_resource));
     set(26, method(legacy_barriers));
+    set(32, method(set_descriptor_heaps));
     set(51, method(clear_dsv));
     set(52, method(clear_rtv));
     set(60, method(copy_memory));
@@ -844,7 +859,8 @@ TitleRecording take_title_list(const Object* self) {
     auto& recording = list(self);
     std::scoped_lock lock(recording.mutex);
     if (!recording.closed || FAILED(recording.record_status)) return {};
-    return {std::exchange(recording.steps, {}), recording.uploads};
+    return {std::exchange(recording.steps, {}), recording.uploads,
+            {object::Retained(recording.heaps[0].get()), object::Retained(recording.heaps[1].get())}};
 }
 
 } // namespace larp::gpu

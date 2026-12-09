@@ -37,6 +37,8 @@ struct BufferBytes {
 
 UINT format_family(UINT format);
 
+[[nodiscard]] object::Retained find_title_texture(UINT64 address, const ResourceDesc& desc);
+
 struct HostTitleTexture {
     Microsoft::WRL::ComPtr<ID3D12Resource> texture;
     D3D12_BARRIER_LAYOUT layout = D3D12_BARRIER_LAYOUT_COMMON;
