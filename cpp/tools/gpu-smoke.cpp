@@ -337,6 +337,11 @@ bool check_title_queue(bool newer) {
     const auto copy_buffer = std::bit_cast<void (WINAPI*)(
         const object::Object*, const object::Object*, UINT64, const object::Object*, UINT64, UINT64)>(list->table[15]);
     copy_buffer(list.get(), committed.get(), 0, placed.get(), 0, sizeof(buffer_contents));
+    std::array<UINT, 8> shader_record{};
+    const auto shader_handle = reinterpret_cast<UINT64>(shader_record.data());
+    const auto create_srv = std::bit_cast<decltype(&larp::gpu::descriptors::create_srv)>(device->table[18]);
+    create_srv(device, placed.get(), nullptr, shader_handle);
+    if (!larp::gpu::descriptors::shader_view(shader_handle)) return false;
     placed.reset();
     if (close(list.get()) != S_OK) return false;
 
@@ -363,7 +368,8 @@ bool check_title_queue(bool newer) {
     larp::gpu::drain_title_queues();
     CloseHandle(event);
     return registered == S_OK && woke == WAIT_OBJECT_0 && dest == source && completed.completed_value() == 2 &&
-           std::memcmp(committed_data, buffer_contents.data(), sizeof(buffer_contents)) == 0;
+           std::memcmp(committed_data, buffer_contents.data(), sizeof(buffer_contents)) == 0 &&
+           !larp::gpu::descriptors::shader_view(shader_handle);
 }
 
 bool check_title_descriptor_heap() {

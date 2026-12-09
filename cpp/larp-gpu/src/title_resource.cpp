@@ -2,6 +2,7 @@
 
 #include <larp/gpu/barriers.hpp>
 #include <larp/gpu/device.hpp>
+#include <larp/gpu/title_descriptor.hpp>
 
 #include <algorithm>
 #include <bit>
@@ -116,6 +117,7 @@ UINT WINAPI release(const Object* self) {
     const auto previous = object::drop_reference(self);
     if (previous == 1) {
         object::clear_private_data(self);
+        if constexpr (std::is_same_v<T, Resource>) descriptors::forget_resource(self);
         delete reinterpret_cast<const T*>(self);
     }
     return previous == 0 ? 0 : previous - 1;

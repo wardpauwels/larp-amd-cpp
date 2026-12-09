@@ -7,9 +7,12 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <new>
+#include <vector>
 
 namespace larp::gpu::descriptors {
 namespace {
@@ -21,6 +24,115 @@ using object::method;
 constexpr UINT rtv_tag = 0x5654'5276;
 constexpr UINT dsv_tag = 0x5653'4476;
 std::mutex descriptor_mutex;
+
+constexpr UINT view_tag = 0x4549'5676;
+constexpr UINT table_generation_mask = 0x3fff'ffff;
+constexpr UINT constant_address_bits = 47;
+constexpr UINT constant_kind = 1u << 30;
+constexpr UINT no_entry = (std::numeric_limits<UINT>::max)();
+
+struct Entry {
+    ShaderView view{};
+    UINT generation = 1;
+    UINT next_free = no_entry;
+    bool live = false;
+};
+
+struct ViewTable {
+    std::vector<Entry> entries;
+    std::map<ShaderView, UINT> by_view;
+    std::multimap<UINT64, UINT> by_resource;
+    UINT free = no_entry;
+
+    static std::array<UINT64, 2> owners(const ShaderView& view) {
+        if (view.kind != ViewKind::shader && view.kind != ViewKind::unordered) return {};
+        return {view.resource, view.counter};
+    }
+
+    void remove_owner(UINT64 resource, UINT index) {
+        if (!resource) return;
+        const auto [first, last] = by_resource.equal_range(resource);
+        const auto found = std::find_if(first, last, [&](const auto& entry) { return entry.second == index; });
+        if (found != last) by_resource.erase(found);
+    }
+
+    std::array<UINT, 2> add(const ShaderView& view) {
+        if (const auto found = by_view.find(view); found != by_view.end()) {
+            return {found->second, entries[found->second].generation};
+        }
+        const bool append = free == no_entry;
+        if (append && entries.size() >= no_entry) throw std::bad_alloc();
+        const UINT index = append ? static_cast<UINT>(entries.size()) : free;
+        if (append) entries.emplace_back();
+        try {
+            by_view.emplace(view, index);
+            for (const auto owner : owners(view)) {
+                if (owner) by_resource.emplace(owner, index);
+            }
+        } catch (const std::bad_alloc&) {
+            by_view.erase(view);
+            for (const auto owner : owners(view)) remove_owner(owner, index);
+            if (append) entries.pop_back();
+            throw;
+        }
+
+        auto& entry = entries[index];
+        if (!append) free = entry.next_free;
+        entry.view = view;
+        entry.live = true;
+        entry.next_free = no_entry;
+        return {index, entry.generation};
+    }
+
+    void forget(UINT64 resource) {
+        while (true) {
+            const auto next = by_resource.find(resource);
+            if (next == by_resource.end()) return;
+            const UINT index = next->second;
+            auto& entry = entries[index];
+            for (const auto owner : owners(entry.view)) remove_owner(owner, index);
+            by_view.erase(entry.view);
+            entry.live = false;
+            entry.generation = (std::max)(1u, (entry.generation + 1u) & table_generation_mask);
+            entry.next_free = free;
+            free = index;
+        }
+    }
+};
+
+ViewTable views;
+
+std::optional<std::array<UINT, 2>> constant_words(UINT64 address, UINT size) {
+    if (address >> constant_address_bits) return std::nullopt;
+    UINT code = size;
+    if (size >= (1u << 14)) {
+        if ((size & 255u) || size >> 8 >= (1u << 14)) return std::nullopt;
+        code = (1u << 14) | (size >> 8);
+    }
+    const auto payload = (UINT64{code} << constant_address_bits) | address;
+    return std::array<UINT, 2>{static_cast<UINT>(payload), constant_kind | static_cast<UINT>(payload >> 32)};
+}
+
+void write_shader(UINT64 handle, const ShaderView& view) {
+    if (!handle) return;
+    std::scoped_lock lock(descriptor_mutex);
+    try {
+        auto words = view.kind == ViewKind::constant ? constant_words(view.resource, view.words[0]) : std::nullopt;
+        if (!words) words = views.add(view);
+        const std::array<UINT, 8> record{view_tag, (*words)[0], (*words)[1]};
+        const auto count = view.kind == ViewKind::sampler || view.kind == ViewKind::console_sampler ? 3 : 8;
+        std::memcpy(reinterpret_cast<void*>(handle), record.data(), count * sizeof(UINT));
+    } catch (const std::bad_alloc&) {
+        constexpr UINT empty = 0;
+        std::memcpy(reinterpret_cast<void*>(handle), &empty, sizeof(empty));
+    }
+}
+
+ShaderView described(ViewKind kind, const Object* resource, const Object* counter, const UINT* desc, UINT count) {
+    ShaderView view{kind, reinterpret_cast<UINT64>(resource), reinterpret_cast<UINT64>(counter), desc ? count : 0u};
+    if (desc) std::memcpy(view.words.data(), desc, static_cast<std::size_t>(count) * sizeof(UINT));
+    return view;
+}
 
 struct Placement {
     UINT64 address;
@@ -161,6 +273,57 @@ void WINAPI copy(const Object*, UINT dest_ranges, const UINT64* dest_starts, con
             left -= count;
         }
     }
+}
+
+void WINAPI create_cbv(const Object*, const UINT* desc, UINT64 handle) {
+    if (!desc) return;
+    const auto address = UINT64{desc[0]} | (UINT64{desc[1]} << 32);
+    ShaderView view{ViewKind::constant, address, 0, 1};
+    view.words[0] = desc[2];
+    write_shader(handle, view);
+}
+
+void WINAPI create_srv(const Object*, const Object* resource, const UINT* desc, UINT64 handle) {
+    write_shader(handle, described(ViewKind::shader, resource, nullptr, desc, 10));
+}
+
+void WINAPI create_uav(const Object*, const Object* resource, const Object* counter, const UINT* desc, UINT64 handle) {
+    write_shader(handle, described(ViewKind::unordered, resource, counter, desc, 10));
+}
+
+void WINAPI create_sampler(const Object*, const UINT* desc, UINT64 handle) {
+    if (desc) write_shader(handle, described(ViewKind::sampler, nullptr, nullptr, desc, 13));
+}
+
+void WINAPI create_sampler_x(const Object*, const UINT* desc, UINT64 handle) {
+    if (desc) write_shader(handle, described(ViewKind::console_sampler, nullptr, nullptr, desc, 27));
+}
+
+std::optional<ShaderView> shader_view(UINT64 handle) {
+    if (!handle) return std::nullopt;
+    std::scoped_lock lock(descriptor_mutex);
+    std::array<UINT, 3> record{};
+    std::memcpy(record.data(), reinterpret_cast<const void*>(handle), sizeof(record));
+    if (record[0] != view_tag) return std::nullopt;
+    const UINT index = record[1];
+    const UINT generation = record[2];
+    if ((generation >> 30) == 1) {
+        const UINT64 payload = (UINT64{generation & table_generation_mask} << 32) | index;
+        const UINT code = static_cast<UINT>(payload >> constant_address_bits);
+        const UINT64 address = payload & ((UINT64{1} << constant_address_bits) - 1);
+        ShaderView view{ViewKind::constant, address, 0, 1};
+        view.words[0] = code >= (1u << 14) ? (code & 0x3fffu) << 8 : code;
+        return view;
+    }
+    if (index >= views.entries.size()) return std::nullopt;
+    const auto& entry = views.entries[index];
+    if (!entry.live || entry.generation != generation) return std::nullopt;
+    return entry.view;
+}
+
+void forget_resource(const Object* resource) {
+    std::scoped_lock lock(descriptor_mutex);
+    views.forget(reinterpret_cast<UINT64>(resource));
 }
 
 std::optional<TargetView> target_view(UINT64 handle, bool depth) {

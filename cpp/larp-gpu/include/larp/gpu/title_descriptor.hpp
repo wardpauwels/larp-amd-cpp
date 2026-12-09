@@ -20,6 +20,27 @@ void WINAPI copy_simple(const object::Object* device, UINT count, UINT64 dest, U
 void WINAPI copy(const object::Object* device, UINT dest_ranges, const UINT64* dest_starts, const UINT* dest_sizes,
                  UINT source_ranges, const UINT64* source_starts, const UINT* source_sizes, UINT kind);
 
+enum class ViewKind { constant, shader, unordered, sampler, console_sampler };
+
+struct ShaderView {
+    ViewKind kind;
+    UINT64 resource;
+    UINT64 counter;
+    UINT words_used;
+    std::array<UINT, 27> words{};
+
+    auto operator<=>(const ShaderView&) const = default;
+};
+
+void WINAPI create_cbv(const object::Object* device, const UINT* desc, UINT64 handle);
+void WINAPI create_srv(const object::Object* device, const object::Object* resource, const UINT* desc, UINT64 handle);
+void WINAPI create_uav(const object::Object* device, const object::Object* resource, const object::Object* counter,
+                       const UINT* desc, UINT64 handle);
+void WINAPI create_sampler(const object::Object* device, const UINT* desc, UINT64 handle);
+void WINAPI create_sampler_x(const object::Object* device, const UINT* desc, UINT64 handle);
+std::optional<ShaderView> shader_view(UINT64 handle);
+void forget_resource(const object::Object* resource);
+
 struct TargetView {
     UINT tag;
     UINT described;
