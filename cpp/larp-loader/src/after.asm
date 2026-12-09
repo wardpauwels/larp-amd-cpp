@@ -4,6 +4,7 @@
 EXTERN larp_after_enter:PROC
 EXTERN larp_after_leave:PROC
 
+; Register-to-register MOVs written as bytes use the Rust assembler's encoding.
 .code
 
 larp_after_thunk PROC
@@ -17,9 +18,9 @@ larp_after_thunk PROC
     movups xmmword ptr [rsp + 40h], xmm2
     movups xmmword ptr [rsp + 50h], xmm3
     mov [rsp + 60h], r10
-    mov r8, rcx
+    db 49h, 89h, 0C8h ; mov r8, rcx
     mov rdx, [rsp + 88h]
-    mov rcx, r11
+    db 4Ch, 89h, 0D9h ; mov rcx, r11
     call larp_after_enter
     movups xmm0, xmmword ptr [rsp + 20h]
     movups xmm1, xmmword ptr [rsp + 30h]
@@ -39,7 +40,7 @@ resume:
     mov [rsp + 20h], rax
     movups xmmword ptr [rsp + 28h], xmm0
     call larp_after_leave
-    mov r11, rax
+    db 49h, 89h, 0C3h ; mov r11, rax
     mov rax, [rsp + 20h]
     movups xmm0, xmmword ptr [rsp + 28h]
     add rsp, 40h

@@ -27,7 +27,7 @@ and entry points exercised by that check.
 | larp-tracy | Ported profiling wrappers and the enabled/disabled client builds. | Standalone comparisons include profiler events. Full-app profiling configuration still needs coverage. [Details](#larp-tracy) |
 | larp-pipeline | Ported converter cache, BLAKE3 keys and cache writes. | Standalone cache and diagnostics parity recorded. The GPU pipeline callers still need integration. [Details](#larp-pipeline) |
 | larp-shader | Partial port with DXBC/DXIL, BVH, GFX10, native programs, IR, structuring, resource and I/O analysis, and DXIL emission code. | Container and constant parity recorded. GFX10/native/SSA comparisons are wired up. Emitted-shader parity matches Rust on all 19,076 shaders of the amd-4.6 bundle, including DXIL bytes and host bindings. DXIL validation and host pipeline checks remain open. [Details](#larp-shader) |
-| larp-loader | Ported image preparation, relocations and imports, TLS/thread handling, detours and crash support. | `cpp\test-loader.cmd` prints PASS: prepare, mapped-image search/move, console emulation, detours match Rust. Live title execution, thunks and crash reports unverified. [Details](#larp-loader) |
+| larp-loader | Ported image preparation, relocations and imports, TLS/thread handling, detours and crash support. | `cpp\test-loader.cmd` prints PASS: prepare, mapped-image search/move, console emulation, detours and thunk bytes match Rust. The optional title probe covers mapping, stub import binding and replay placement. Live title execution and crash reports remain unverified. [Details](#larp-loader) |
 | larp-game | Ported build identification, hook/mip/subrender tables, settings, SGD5, key-cap and PlayStation prompt redraws, GDI fonts and the hook (`install.cpp` places it through larp-loader). | `cpp\test-game.cmd` prints PASS (seed 424242): tables, SGD5, prompt redraws, font outlines and hook request handling match Rust byte for byte on generated cases. Real title files, `hook::install` on a real image and the title offsets remain unverified. [Details](#larp-game) |
 | larp-gpu | C++ crate pending. | The Rust D3D12 backend still provides graphics, presentation and GPU memory services. See the [GPU work](#gpu-work) below. |
 | larp-hle | Partial port. Registry, files, lifecycle, audio/DSP and several Xbox runtime APIs have C++ implementations. | The standalone synthetic fixture passes. GameInput, kernel overrides, XMem, DirectStorage, XG, media, sockets, saves and settings remain open. The D3D12 bridge also needs GPU definitions. [HLE status and codec results](larp-hle/STATUS.md) |
@@ -113,7 +113,7 @@ of iced-x86), `out\larp-loader.lib` (C++ plus `replay.asm` and `after.asm`,
 the Rust `global_asm` thunks, assembled with ml64) and `out\loader-dump.exe`.
 Do not run two `build.cmd` at once: they collide on `cpp\out`.
 
-Test: `cpp\test-loader.cmd [extra-PE-file]` builds both `loader-dump` tools
+Test: `cpp\test-loader.cmd [title-executable]` builds both `loader-dump` tools
 (`cpp/tools/loader-dump.cpp`, `crates/larp-loader/examples/loader-dump.rs`)
 and compares their output byte for byte. It covers `prepare` on real files and
 6,000 damaged copies; `function_ends`, the data search and `move_data` on
@@ -121,9 +121,16 @@ System32 DLLs the OS maps (RVAs only, so ASLR does not matter); the console
 instruction emulation (`clzero`, zeroing loop, `rdpru`, `rdpid`, `monitorx`,
 `mwaitx`, `clwb`, SSE4a) on 40,000 generated instructions and register sets;
 `detour`/`replace`/`patch`/`call_site`/`call_stub`/`near_data` on a page of
-ours; `is_call_to`; and leaf-function decoding. All passed (the last two steps
-were added after the final full run). An earlier run also matched 4,361 System32
-files and the `LARP_DIAGNOSTICS=1` build.
+ours; `is_call_to`; and leaf-function decoding. The `--thunks` comparison checks
+the linked replay and after-call instructions and the generated callhook
+thunks, masking addresses of external symbols and callbacks. It also executes
+the before and after hooks on synthetic code. Run with `LARP_DIAGNOSTICS=1`
+to compare diagnostics builds.
+
+With a title executable, the script also compares preparation on the original
+and 12 damaged copies. It maps the title, binds its imports to test stubs and
+compares replay detour placement at its entry function. This probe uses a
+temporary image cache outside the checkout and does not start the title.
 
 How the Rust side reaches private items: the example compiles the crate's
 modules into itself with `#[path = "../src/x.rs"]`, mirroring `src/lib.rs`; add
@@ -141,13 +148,11 @@ Deliberate differences from Rust:
 - Zydis replaces iced-x86; where they disagree on garbage bytes the fuzz
   comparisons would show it (none so far).
 
-Not verified, for whoever continues: loading a real title (`load`,
-`bind_imports`, `spawn_main`), runtime detours on a real image, replay thunks,
-callhook thunks, the after-call thunk, thread notices through the TLS callback,
-stack dumps and `report_unhandled` crash reports. `tls_watch.cpp` (the
-`diagnostics` feature) was written by another session and is covered only by
-the diagnostics-build comparison. Thunk and callhook byte output is not compared
-yet; a `--thunks` mode in both dump tools would be the next test.
+Still to verify in a running title: production import resolution, `spawn_main`,
+execution through real detours, replay with title TLS, thread notices through
+the TLS callback, stack dumps and `report_unhandled` crash reports. The
+diagnostics build compiles `tls_watch.cpp`. Exercising its diagnostics requires
+a running title. The C++ app's `run` command is still a stub.
 
 ### larp-pe
 

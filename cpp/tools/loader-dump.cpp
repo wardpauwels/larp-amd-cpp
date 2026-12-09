@@ -8,6 +8,8 @@
 //   loader-dump --emulate SEED COUNT [--full]
 //   loader-dump --patch                     detour, replace, patch, call_site, call_stub
 //   loader-dump --misc SEED COUNT           is_call_to
+//   loader-dump --thunks                    linked and generated hooks
+//   loader-dump --load TITLE CACHE          map, bind test imports and install replay
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -17,6 +19,7 @@
 #include <fstream>
 #include <format>
 #include <iterator>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -27,7 +30,12 @@
 #include <fcntl.h>
 #include <io.h>
 
+#include <Zydis/Decoder.h>
+
 #include "larp/loader/loader.hpp"
+
+extern "C" void larp_replay_thunk();
+extern "C" void larp_after_thunk();
 
 namespace {
 namespace loader = larp::loader;
@@ -748,6 +756,146 @@ void dump_console(std::string& out) {
     }
 }
 
+class ProbeResolver final : public loader::ImportResolver {
+public:
+    loader::Resolution resolve(std::string_view, const larp::pe::ImportSymbol&) const override {
+        return loader::Resolution::missing();
+    }
+};
+
+void dump_load(std::string& out, const std::string& file, const std::string& cache) {
+    const auto prepared = loader::prepare(read_file(file));
+    if (!prepared) {
+        throw std::runtime_error(prepared.error().message());
+    }
+    const auto image = loader::load(*prepared, std::filesystem::path(cache));
+    if (!image) {
+        throw std::runtime_error(image.error().message());
+    }
+    const auto report = image->bind_imports(ProbeResolver{}, loader::UnimplementedPolicy::ReturnZero);
+    if (!report || report->missing.empty()) {
+        throw std::runtime_error("expected the title's imports to be bound to stubs");
+    }
+    for (const auto& entry : report->missing) {
+        out += std::format("{} {}\n", entry.dll, entry.symbol);
+    }
+    out += std::format("bound {} {} {} {}\n", report->hle, report->host, report->title, report->missing.size());
+    const auto base = image->base();
+    const auto rva = image->info().entry_rva;
+    const auto ends = loader::function_ends(base, std::span(&rva, 1));
+    if (!ends[0] || *ends[0] <= rva) {
+        throw std::runtime_error("cannot find the title entry function");
+    }
+    const size_t entry = base + rva;
+    const loader::ReplayFunction function{entry, base + *ends[0], 0};
+    if (!loader::replay_install(std::span(&function, 1)).empty()) {
+        throw std::runtime_error("cannot install replay on the title entry function");
+    }
+    const size_t relay = entry + 5 + size_t(std::int64_t(i32_at(entry + 1)));
+    const auto* relay_bytes = reinterpret_cast<const u8*>(relay);
+    size_t stub;
+    std::memcpy(&stub, relay_bytes + 6, sizeof stub);
+    const auto* stub_bytes = reinterpret_cast<const u8*>(stub);
+    Bytes code(stub_bytes, stub_bytes + 24);
+    std::fill_n(code.begin() + 2, 8, u8{0});
+    std::fill_n(code.begin() + 12, 8, u8{0});
+    out += std::format("title replay {:x}..{:x} {} {}\n", rva, *ends[0], hex(relay_bytes, 6),
+                       hex(code.data(), code.size()));
+
+}
+
+
+// Compare linked bytes, masking only displacements to external symbols.
+void dump_asm(std::string& out, const char* name, const u8* code, bool replay) {
+    ZydisDecoder decoder;
+    ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
+    out += std::format("{}:\n", name);
+    for (size_t offset = 0; offset < 512;) {
+        ZydisDecodedInstruction ins;
+        ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+        if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder, code + offset, 512 - offset, &ins, operands))) {
+            throw std::runtime_error("cannot decode thunk");
+        }
+        Bytes bytes(code + offset, code + offset + ins.length);
+        if (ins.mnemonic == ZYDIS_MNEMONIC_CALL && ins.raw.imm[0].is_relative) {
+            std::fill_n(bytes.begin() + ins.raw.imm[0].offset, ins.raw.imm[0].size / 8, u8{0});
+        }
+        if (ins.mnemonic == ZYDIS_MNEMONIC_ADD && operands[1].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+            operands[1].mem.base == ZYDIS_REGISTER_RIP) {
+            std::fill_n(bytes.begin() + ins.raw.disp.offset, ins.raw.disp.size / 8, u8{0});
+        }
+        out += hex(bytes.data(), bytes.size()) + "\n";
+        if (replay ? ins.mnemonic == ZYDIS_MNEMONIC_RET :
+                     ins.mnemonic == ZYDIS_MNEMONIC_JMP && operands[0].reg.value == ZYDIS_REGISTER_R11) {
+            return;
+        }
+        offset += ins.length;
+    }
+    throw std::runtime_error("missing thunk terminator");
+}
+
+std::size_t thunk_argument;
+std::size_t thunk_cookie;
+
+void record_before(loader::callhook::Regs* regs) { thunk_argument = regs->rcx; }
+void record_after(std::size_t first, std::size_t cookie) {
+    thunk_argument = first;
+    thunk_cookie = cookie;
+}
+void return_after(std::uint64_t, std::uint64_t*) {}
+
+void dump_generated_thunks(std::string& out) {
+    auto* page = static_cast<u8*>(VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
+    if (!page) {
+        throw std::runtime_error("cannot allocate thunk test page");
+    }
+    const std::array<u8, 5> call = {0xe8, 0x17, 0, 0, 0};
+    const u8 caller[] = {0x48, 0x83, 0xec, 0x28, 0xe8, 0x17, 0, 0, 0, 0x48, 0x83, 0xc4, 0x28, 0xc3};
+    const u8 callee[] = {0x48, 0x8d, 0x41, 0x01, 0xc3};
+    std::memcpy(page, caller, sizeof caller);
+    std::memcpy(page + 32, callee, sizeof callee);
+    std::memcpy(page + 64, caller, sizeof caller);
+    std::memcpy(page + 96, callee, sizeof callee);
+    const auto base = reinterpret_cast<size_t>(page);
+    if (!loader::callhook::redirect_call(base + 4, base + 32, record_before) ||
+        !loader::call_after(base + 68, call, record_after, 29)) {
+        throw std::runtime_error("cannot install synthetic hooks");
+    }
+    const auto before_address = base + 9 + size_t(std::int64_t(i32_at(base + 5)));
+    const auto* before = reinterpret_cast<const u8*>(before_address);
+    Bytes code(before, before + 144);
+    std::fill_n(code.begin() + 65, 8, u8{0});
+    std::fill_n(code.end() - 8, 8, u8{0});
+    out += "callhook before " + hex(code.data(), code.size()) + "\n";
+    const auto after = loader::callhook::after_stub(return_after);
+    const auto reused = loader::callhook::after_stub(return_after);
+    if (!after || !reused || *reused != *after) {
+        throw std::runtime_error("cannot reuse return stub");
+    }
+    const auto* after_bytes = reinterpret_cast<const u8*>(*after);
+    code.assign(after_bytes, after_bytes + 47);
+    std::fill_n(code.begin() + 25, 8, u8{0});
+    out += "callhook return " + hex(code.data(), code.size()) + "\n";
+    using Caller = std::size_t (*)(std::size_t);
+    const auto before_result = reinterpret_cast<Caller>(page)(17);
+    if (before_result != 18 || thunk_argument != 17) {
+        throw std::runtime_error("before hook changed the call");
+    }
+    const auto after_result = reinterpret_cast<Caller>(page + 64)(23);
+    if (after_result != 24 || thunk_argument != 23 || thunk_cookie != 29) {
+        throw std::runtime_error("after hook changed the call");
+    }
+    out += "synthetic before and after calls passed\n";
+    VirtualFree(page, 0, MEM_RELEASE);
+}
+
+
+void dump_thunks(std::string& out) {
+    dump_generated_thunks(out);
+    dump_asm(out, "replay", reinterpret_cast<const u8*>(&larp_replay_thunk), true);
+    dump_asm(out, "after", reinterpret_cast<const u8*>(&larp_after_thunk), false);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -755,7 +903,11 @@ int main(int argc, char** argv) {
     std::vector<std::string> args(argv + 1, argv + argc);
     std::string out;
     auto num = [&](size_t i) { return i < args.size() ? std::strtoull(args[i].c_str(), nullptr, 10) : 0ull; };
-    if (args.size() == 1 && args[0] == "--decode") {
+    if (args.size() == 1 && args[0] == "--thunks") {
+        dump_thunks(out);
+    } else if (args.size() == 3 && args[0] == "--load") {
+        dump_load(out, args[1], args[2]);
+    } else if (args.size() == 1 && args[0] == "--decode") {
         dump_decode(out);
     } else if (args.size() == 1 && args[0] == "--console") {
         dump_console(out);

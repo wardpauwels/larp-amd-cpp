@@ -12,6 +12,8 @@
 //!   loader-dump --misc SEED COUNT           the small pure helpers (is_call_to)
 //!   loader-dump --decode                    synthetic leaf-function decoding
 //!   loader-dump --console                   fixed console emulation cases
+//!   loader-dump --thunks                    linked and generated hooks
+//!   loader-dump --load TITLE CACHE          map, bind test imports and install replay
 //!
 //! The crate's private modules are compiled into this program itself (they are
 //! `pub(crate)` in the library), which is why the module list below mirrors
@@ -827,10 +829,152 @@ fn dump_console(out: &mut String) {
     }
 }
 
+struct ProbeResolver;
+
+impl ImportResolver for ProbeResolver {
+    fn resolve(&self, _: &str, _: &larp_pe::ImportSymbol) -> Resolution {
+        Resolution::Missing
+    }
+}
+
+fn dump_load(out: &mut String, file: &str, cache: &str) {
+    let prepared = prepare(&read_file(file)).unwrap();
+    let image = load(&prepared, std::path::Path::new(cache)).unwrap();
+    let report = unsafe { image.bind_imports(&ProbeResolver, UnimplementedPolicy::ReturnZero) }.unwrap();
+    assert!(!report.missing.is_empty(), "expected the title's imports to be bound to stubs");
+    for entry in &report.missing {
+        writeln!(out, "{} {}", entry.dll, entry.symbol).unwrap();
+    }
+    writeln!(out, "bound {} {} {} {}", report.hle, report.host, report.title, report.missing.len()).unwrap();
+    let base = image.base();
+    let rva = image.info().entry_rva;
+    let end = unsafe { function_ends(base, &[rva]) }[0].expect("cannot find the title entry function");
+    assert!(end > rva);
+    let entry = base + rva as usize;
+    let failed = unsafe { replay_install(&[(entry, base + end as usize, 0)]) };
+    assert!(failed.is_empty(), "cannot install replay on the title entry function: {failed:?}");
+    let rel = unsafe { ((entry + 1) as *const i32).read_unaligned() };
+    let relay = (entry + 5).wrapping_add_signed(rel as isize);
+    let stub = unsafe { ((relay + 6) as *const usize).read_unaligned() };
+    let mut code = unsafe { std::slice::from_raw_parts(stub as *const u8, 24) }.to_vec();
+    code[2..10].fill(0);
+    code[12..20].fill(0);
+    let relay_bytes = unsafe { std::slice::from_raw_parts(relay as *const u8, 6) };
+    writeln!(out, "title replay {rva:x}..{end:x} {} {}", hex(relay_bytes), hex(&code)).unwrap();
+
+}
+
+
+fn dump_asm(out: &mut String, name: &str, address: usize, replay: bool) {
+    use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
+
+    writeln!(out, "{name}:").unwrap();
+    let mut offset = 0;
+    while offset < 512 {
+        let bytes = unsafe { std::slice::from_raw_parts((address + offset) as *const u8, 15) };
+        let mut decoder = Decoder::new(64, bytes, DecoderOptions::NONE);
+        let ins = decoder.decode();
+        assert!(!ins.is_invalid(), "cannot decode thunk");
+        let fields = decoder.get_constant_offsets(&ins);
+        let mut bytes = bytes[..ins.len()].to_vec();
+        if ins.mnemonic() == Mnemonic::Call && ins.op0_kind() == OpKind::NearBranch64 {
+            let at = fields.immediate_offset();
+            bytes[at..at + fields.immediate_size()].fill(0);
+        }
+        if ins.mnemonic() == Mnemonic::Add && ins.memory_base() == Register::RIP {
+            let at = fields.displacement_offset();
+            bytes[at..at + fields.displacement_size()].fill(0);
+        }
+        writeln!(out, "{}", hex(&bytes)).unwrap();
+        if if replay {
+            ins.mnemonic() == Mnemonic::Ret
+        } else {
+            ins.mnemonic() == Mnemonic::Jmp && ins.op0_register() == Register::R11
+        } {
+            return;
+        }
+        offset += ins.len();
+    }
+    panic!("missing thunk terminator");
+}
+
+static THUNK_ARGUMENT: AtomicUsize = AtomicUsize::new(0);
+static THUNK_COOKIE: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "C" fn record_before(regs: *mut callhook::Regs) {
+    THUNK_ARGUMENT.store(unsafe { (*regs).rcx } as usize, Ordering::Relaxed);
+}
+
+fn record_after(first: usize, cookie: usize) {
+    THUNK_ARGUMENT.store(first, Ordering::Relaxed);
+    THUNK_COOKIE.store(cookie, Ordering::Relaxed);
+}
+
+unsafe extern "C" fn return_after(_: u64, _: *mut u64) {}
+
+fn dump_generated_thunks(out: &mut String) {
+    let page = unsafe {
+        VirtualAlloc(std::ptr::null(), 4096, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE)
+    } as *mut u8;
+    assert!(!page.is_null());
+    let call = [0xe8, 0x17, 0, 0, 0];
+    let caller = [0x48, 0x83, 0xec, 0x28, 0xe8, 0x17, 0, 0, 0, 0x48, 0x83, 0xc4, 0x28, 0xc3];
+    let callee = [0x48, 0x8d, 0x41, 0x01, 0xc3];
+    for start in [0, 64] {
+        unsafe {
+            std::ptr::copy_nonoverlapping(caller.as_ptr(), page.add(start), caller.len());
+            std::ptr::copy_nonoverlapping(callee.as_ptr(), page.add(start + 32), callee.len());
+        }
+    }
+    let base = page as usize;
+    unsafe {
+        callhook::redirect_call(base + 4, base + 32, record_before).unwrap();
+        call_after(base + 68, &call, record_after, 29).unwrap();
+    }
+    let rel = unsafe { page.add(5).cast::<i32>().read_unaligned() };
+    let before = (base + 9).wrapping_add_signed(rel as isize);
+    let mut code = unsafe { std::slice::from_raw_parts(before as *const u8, 144) }.to_vec();
+    code[65..73].fill(0);
+    code[136..144].fill(0);
+    writeln!(out, "callhook before {}", hex(&code)).unwrap();
+    let after = callhook::after_stub(return_after).unwrap();
+    assert_eq!(callhook::after_stub(return_after).unwrap(), after);
+    let mut code = unsafe { std::slice::from_raw_parts(after as *const u8, 47) }.to_vec();
+    code[25..33].fill(0);
+    writeln!(out, "callhook return {}", hex(&code)).unwrap();
+    type Caller = unsafe extern "C" fn(usize) -> usize;
+    let before: Caller = unsafe { std::mem::transmute(base) };
+    assert_eq!(unsafe { before(17) }, 18);
+    assert_eq!(THUNK_ARGUMENT.load(Ordering::Relaxed), 17);
+    let after: Caller = unsafe { std::mem::transmute(base + 64) };
+    assert_eq!(unsafe { after(23) }, 24);
+    assert_eq!(THUNK_ARGUMENT.load(Ordering::Relaxed), 23);
+    assert_eq!(THUNK_COOKIE.load(Ordering::Relaxed), 29);
+    writeln!(out, "synthetic before and after calls passed").unwrap();
+    unsafe {
+        windows_sys::Win32::System::Memory::VirtualFree(page.cast(), 0, windows_sys::Win32::System::Memory::MEM_RELEASE);
+    }
+}
+
+
+fn dump_thunks(out: &mut String) {
+    dump_generated_thunks(out);
+    unsafe extern "C" {
+        fn larp_replay_thunk();
+        fn larp_after_thunk();
+    }
+    dump_asm(out, "replay", larp_replay_thunk as *const () as usize, true);
+    dump_asm(out, "after", larp_after_thunk as *const () as usize, false);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut out = String::new();
-    if args.len() == 1 && args[0] == "--decode" {
+    if args.len() == 1 && args[0] == "--thunks" {
+        dump_thunks(&mut out);
+    } else if args.len() == 3 && args[0] == "--load" {
+        dump_load(&mut out, &args[1], &args[2]);
+    } else if args.len() == 1 && args[0] == "--decode" {
         dump_decode(&mut out);
     } else if args.len() == 1 && args[0] == "--console" {
         dump_console(&mut out);

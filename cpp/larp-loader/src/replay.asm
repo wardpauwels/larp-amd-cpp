@@ -29,6 +29,7 @@ RUN MACRO
     call qword ptr [rbx]
 ENDM
 
+; Register-to-register MOVs written as bytes use the Rust assembler's encoding.
 .code
 
 larp_replay_thunk PROC FRAME
@@ -42,7 +43,7 @@ larp_replay_thunk PROC FRAME
 again:
     push rbp
     .pushreg rbp
-    mov rbp, rsp
+    db 48h, 89h, 0E5h ; mov rbp, rsp
     .setframe rbp, 0
     push rbx
     .pushreg rbx
@@ -64,26 +65,26 @@ again:
     movaps xmmword ptr [rsp + 0C0h], xmm1
     movaps xmmword ptr [rsp + 0D0h], xmm2
     movaps xmmword ptr [rsp + 0E0h], xmm3
-    mov rbx, r11
-    mov rcx, rbx
+    db 4Ch, 89h, 0DBh ; mov rbx, r11
+    db 48h, 89h, 0D9h ; mov rcx, rbx
     call larp_replay_begin
-    mov r12d, eax
+    db 41h, 89h, 0C4h ; mov r12d, eax
 added:
     test r12d, r12d
     jz last
-    mov rcx, rbx
-    mov edx, r12d
+    db 48h, 89h, 0D9h ; mov rcx, rbx
+    db 44h, 89h, 0E2h ; mov edx, r12d
     call larp_replay_pass
     RUN
     dec r12d
     jmp added
 last:
-    mov rcx, rbx
+    db 48h, 89h, 0D9h ; mov rcx, rbx
     call larp_replay_restore
     RUN
     mov [rsp + 0A8h], rax
     movaps xmmword ptr [rsp + 0F0h], xmm0
-    mov rcx, rbx
+    db 48h, 89h, 0D9h ; mov rcx, rbx
     call larp_replay_end
     mov rax, [rsp + 0A8h]
     movaps xmm0, xmmword ptr [rsp + 0F0h]
