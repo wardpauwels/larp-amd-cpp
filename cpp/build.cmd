@@ -143,10 +143,10 @@ rem One object folder per source folder, so equal file names cannot clash.
 if not exist "%SHO%\gfx10" mkdir "%SHO%\gfx10"
 if not exist "%SHO%\emit" mkdir "%SHO%\emit"
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0gen-sources.ps1" -Root "%~dp0." -Out "%SHO%\sources.gen.cpp" || exit /b 1
-cl %CXXFLAGS% /FS /c "%SHO%\sources.gen.cpp" /Fo"%SHO%\sources.gen.obj" /Fd"%OUT%\larp-shader.pdb" || exit /b 1
-cl %CXXFLAGS% /MP /FS %SHADERINC% /c "%SH%\*.cpp" /Fo"%SHO%\\" /Fd"%OUT%\larp-shader.pdb" || exit /b 1
-cl %CXXFLAGS% /MP /FS %SHADERINC% /c "%SH%\gfx10\*.cpp" /Fo"%SHO%\gfx10\\" /Fd"%OUT%\larp-shader.pdb" || exit /b 1
-cl %CXXFLAGS% /MP /FS %SHADERINC% /c "%SH%\emit\*.cpp" /Fo"%SHO%\emit\\" /Fd"%OUT%\larp-shader.pdb" || exit /b 1
+cl %CXXFLAGS:/Zi=/Z7% /c "%SHO%\sources.gen.cpp" /Fo"%SHO%\sources.gen.obj" /Fd"%OUT%\larp-shader.pdb" || exit /b 1
+cl %CXXFLAGS:/Zi=/Z7% /MP %SHADERINC% /c "%SH%\*.cpp" /Fo"%SHO%\\" /Fd"%OUT%\larp-shader.pdb" || exit /b 1
+cl %CXXFLAGS:/Zi=/Z7% /MP %SHADERINC% /c "%SH%\gfx10\*.cpp" /Fo"%SHO%\gfx10\\" /Fd"%OUT%\larp-shader.pdb" || exit /b 1
+cl %CXXFLAGS:/Zi=/Z7% /MP %SHADERINC% /c "%SH%\emit\*.cpp" /Fo"%SHO%\emit\\" /Fd"%OUT%\larp-shader.pdb" || exit /b 1
 lib /nologo /LTCG /OUT:"%OUT%\larp-shader.lib" "%SHO%\*.obj" "%SHO%\gfx10\*.obj" "%SHO%\emit\*.obj" || exit /b 1
 
 rem --- larp-game ---
@@ -156,7 +156,7 @@ if not exist "%OUT%\obj\game" mkdir "%OUT%\obj\game"
 set "G=%SRC%larp-game\src"
 set "GO=%OUT%\obj\game"
 set GAMEINC=/I"%SRC%larp-game\include" /I"%SRC%larp-loader\include" /I"%SRC%larp-formats\include" /I"%SRC%larp-core\include" /I"%DEPS%\zlib"
-cl %CXXFLAGS% /MP /FS %GAMEINC% /c "%G%\game.cpp" "%G%\hooks.cpp" "%G%\mips.cpp" "%G%\subrender.cpp" "%G%\settings.cpp" "%G%\sgd5.cpp" "%G%\prompts.cpp" "%G%\playstation.cpp" "%G%\font.cpp" "%G%\hook.cpp" "%G%\install.cpp" /Fo"%GO%\\" /Fd"%OUT%\larp-game.pdb" || exit /b 1
+cl %CXXFLAGS:/Zi=/Z7% /MP %GAMEINC% /c "%G%\game.cpp" "%G%\hooks.cpp" "%G%\mips.cpp" "%G%\subrender.cpp" "%G%\settings.cpp" "%G%\sgd5.cpp" "%G%\prompts.cpp" "%G%\playstation.cpp" "%G%\font.cpp" "%G%\hook.cpp" "%G%\install.cpp" /Fo"%GO%\\" /Fd"%OUT%\larp-game.pdb" || exit /b 1
 lib /nologo /LTCG /OUT:"%OUT%\larp-game.lib" "%GO%\*.obj" || exit /b 1
 
 rem --- larp-hle ---

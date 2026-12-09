@@ -54,6 +54,42 @@ fn dump_async(out: &mut impl Write) -> io::Result<()> {
     assert_eq!(results[0], (0, expected));
     assert_eq!(results[1].0, E_ILLEGAL_METHOD_CALL);
 
+    let (release_old, old_gate) = std::sync::mpsc::channel::<()>();
+    let (finished, old_finished) = std::sync::mpsc::channel::<()>();
+    let (release_new, new_gate) = std::sync::mpsc::channel::<()>();
+    // SAFETY: this thread owns the block and the previous call is finished.
+    unsafe { (*block).callback = None };
+    assert_eq!(
+        pending_with(block, identity, move || {
+            old_gate.recv().unwrap();
+            finished.send(()).unwrap();
+            Ok(bytes(0u32))
+        }),
+        0
+    );
+    XAsyncCancel(block);
+    assert_eq!(XAsyncGetStatus(block, false), 0x8000_4004u32 as i32);
+    let new_identity = (&raw const results).cast::<c_void>();
+    assert_eq!(
+        pending_with(block, new_identity, move || {
+            new_gate.recv().unwrap();
+            Ok(bytes(expected))
+        }),
+        0
+    );
+    release_old.send(()).unwrap();
+    old_finished
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap();
+    // Match the reference unit test's check while the replacement is still blocked.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    assert_eq!(XAsyncGetStatus(block, false), 0x8000_000au32 as i32);
+    release_new.send(()).unwrap();
+    assert_eq!(XAsyncGetStatus(block, true), 0);
+    let mut reused = 0u32;
+    assert_eq!(result(block, new_identity, &mut reused), 0);
+    assert_eq!(reused, expected);
+
     extern "system" fn on_work(raw: *mut c_void, canceled: bool) {
         // SAFETY: exactly one callback takes ownership of the boxed sender.
         let sender = unsafe { Box::from_raw(raw.cast::<std::sync::mpsc::Sender<bool>>()) };
@@ -75,11 +111,17 @@ fn dump_async(out: &mut impl Write) -> io::Result<()> {
     );
     assert!(!XTaskQueueDispatch(queue, 0, 0));
     XTaskQueueCloseHandle(queue);
-    writeln!(out, "async {:08x} canceled", results[0].1)
+    writeln!(out, "async {:08x} canceled reused", results[0].1)
 }
 
-fn dump_files(path: &Path, out: &mut impl Write) -> io::Result<()> {
+fn dump_files(path: &Path, mut expected: &[u8], out: &mut impl Write) -> io::Result<()> {
     use larp_hle::modules::files;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_INVALID_HANDLE, GENERIC_READ, GetLastError, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, OPEN_EXISTING};
     const DIRECTORY: u32 = 0x10;
     const INVALID_ATTRIBUTES: u32 = u32::MAX;
     let path = std::path::absolute(path)?;
@@ -97,15 +139,64 @@ fn dump_files(path: &Path, out: &mut impl Write) -> io::Result<()> {
         .chain("/child".encode_utf16())
         .chain([0])
         .collect();
-    let file = files::GetFileAttributesW(file.as_ptr());
+    let attributes = files::GetFileAttributesW(file.as_ptr());
     let directory = files::GetFileAttributesW(directory.as_ptr());
-    assert!(file != INVALID_ATTRIBUTES && file & DIRECTORY == 0);
+    assert!(attributes != INVALID_ATTRIBUTES && attributes & DIRECTORY == 0);
     assert!(directory != INVALID_ATTRIBUTES && directory & DIRECTORY != 0);
     assert_eq!(
         files::GetFileAttributesW(missing.as_ptr()),
         INVALID_ATTRIBUTES
     );
-    writeln!(out, "files 1 1 1")
+    let open = |path: &[u16]| {
+        files::CreateFileW(
+            path.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ,
+            null(),
+            OPEN_EXISTING,
+            0,
+            null_mut(),
+        )
+    };
+    let raw = open(&file);
+    assert_ne!(raw, INVALID_HANDLE_VALUE);
+    // SAFETY: CreateFileW transferred ownership of the handle.
+    let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+    loop {
+        let mut buffer = [0u8; 256];
+        let mut count = 0;
+        assert_ne!(
+            files::ReadFile(
+                handle.as_raw_handle(),
+                buffer.as_mut_ptr(),
+                256,
+                &mut count,
+                null_mut()
+            ),
+            0
+        );
+        assert_eq!(&buffer[..count as usize], &expected[..count as usize]);
+        expected = &expected[count as usize..];
+        if count == 0 {
+            break;
+        }
+    }
+    assert!(expected.is_empty());
+    let absent = open(&missing);
+    // SAFETY: reads the current thread's error immediately after the call.
+    let open_error = unsafe { GetLastError() };
+    if absent != INVALID_HANDLE_VALUE {
+        // SAFETY: a successful open transferred ownership.
+        unsafe { CloseHandle(absent) };
+        panic!("child of a file unexpectedly opened");
+    }
+    let mut byte = 0;
+    let mut count = 1;
+    let failed = files::ReadFile(INVALID_HANDLE_VALUE, &mut byte, 1, &mut count, null_mut());
+    let read_error = unsafe { GetLastError() };
+    assert_ne!(open_error, 0);
+    assert_eq!((failed, read_error, count), (0, ERROR_INVALID_HANDLE, 0));
+    writeln!(out, "files open read eof {open_error} {read_error}")
 }
 
 fn dump_pcm_conversion(out: &mut impl Write) -> io::Result<()> {
@@ -242,7 +333,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args_os()
         .nth(1)
         .ok_or("usage: hle-dump MANIFEST [RAW_OPUS_PACKET]")?;
-    let title = Title::from_manifest(&std::fs::read_to_string(&path)?);
+    let manifest = std::fs::read_to_string(&path)?;
+    let title = Title::from_manifest(&manifest);
     let mut out = io::stdout().lock();
     writeln!(
         out,
@@ -356,7 +448,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     invoke(1);
     larp_hle::runtime::set_main_image(0);
     writeln!(out, "sleep 2")?;
-    dump_files(Path::new(&path), &mut out)?;
+    dump_files(Path::new(&path), manifest.as_bytes(), &mut out)?;
     dump_async(&mut out)?;
     let packet = match std::env::args_os().nth(2) {
         Some(path) => std::fs::read(path)?,
