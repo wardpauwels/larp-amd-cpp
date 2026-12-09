@@ -299,7 +299,7 @@ void dump_map(std::string& out, const std::string& path, u64 seed, u64 count) {
 constexpr size_t SCRATCH = 0x5000;
 
 std::string norm(size_t base, u64 v) {
-    if (v >= base && v <= base + SCRATCH + 0x1000) {
+    if (v >= base && v <= base + 0x8000) {
         return std::format("@{:x}", v - base);
     }
     return std::format("{:x}", v);
@@ -560,7 +560,7 @@ void dump_patch(std::string& out) {
     if (r) {
         const size_t relay = (target + 5) + size_t(std::int64_t(i32_at(target + 1)));
         const size_t copy = original.load();
-        out += std::format("  entry {}\n", hex(reinterpret_cast<const u8*>(target), 10));
+        out += std::format("  entry {} {}\n", hex(reinterpret_cast<const u8*>(target), 1), hex(reinterpret_cast<const u8*>(target) + 5, 5));
         out += std::format("  copy at relay+{}\n", copy - relay);
         const u8* slot = reinterpret_cast<const u8*>(relay);
         u64 hook_at;
@@ -577,7 +577,7 @@ void dump_patch(std::string& out) {
     if (r) {
         const size_t relay = (target + 5) + size_t(std::int64_t(i32_at(target + 1)));
         const size_t copy = original.load();
-        out += std::format("  entry {}\n", hex(reinterpret_cast<const u8*>(target), 17));
+        out += std::format("  entry {} {}\n", hex(reinterpret_cast<const u8*>(target), 1), hex(reinterpret_cast<const u8*>(target) + 5, 12));
         out += std::format("  copy at relay+{}\n", copy - relay);
         const u8* slot = reinterpret_cast<const u8*>(relay);
         std::int32_t field;
@@ -650,7 +650,7 @@ void dump_patch(std::string& out) {
     out += std::format("call_stub: {}\n", result_text(r));
     if (r) {
         const size_t at = (base + 0x240 + 5) + size_t(std::int64_t(i32_at(base + 0x240 + 1)));
-        out += std::format("  now {}\n", hex(mem + 0x240, 7));
+        out += std::format("  now {} {}\n", hex(mem + 0x240, 1), hex(mem + 0x245, 2));
         out += std::format("  stub {}\n", hex(reinterpret_cast<const u8*>(at), sizeof stub));
     }
     r = loader::call_stub(base + 0x280, std::span<const u8>(old7, 4), stub);

@@ -27,8 +27,8 @@ and entry points exercised by that check.
 | larp-tracy | Ported profiling wrappers and the enabled/disabled client builds. | Standalone comparisons include profiler events. Full-app profiling configuration still needs coverage. [Details](#larp-tracy) |
 | larp-pipeline | Ported converter cache, BLAKE3 keys and cache writes. | Standalone cache and diagnostics parity recorded. The GPU pipeline callers still need integration. [Details](#larp-pipeline) |
 | larp-shader | Partial port with DXBC/DXIL, BVH, GFX10, native programs, IR, structuring, resource and I/O analysis, and DXIL emission code. | Container and constant parity recorded. GFX10/native/SSA comparisons are wired up. Emitted-shader parity, validation and host pipeline checks remain open. [Details](#larp-shader) |
-| larp-loader | Ported image preparation, relocations and imports, TLS/thread handling, detours and crash support. | Dump parity recorded. Live title execution and runtime behavior still need checks. [Details](#larp-loader) |
-| larp-game | Ported build identification, hook/mip/subrender tables, settings, SGD5, prompt redraws, GDI fonts and hook installation through larp-loader. | The targeted MSVC build passed. `cpp\test-game.cmd` passed with seed 11 and the prebuilt C++ dump across 500 table cases, 3,000 generated SGD5 cases and one synthetic SGD5 file. Real title input, prompt redraw and GDI font parity, and live hook installation remain unverified. |
+| larp-loader | Ported image preparation, relocations and imports, TLS/thread handling, detours and crash support. | `cpp\test-loader.cmd` prints PASS: prepare, mapped-image search/move, console emulation, detours match Rust. Live title execution, thunks and crash reports unverified. [Details](#larp-loader) |
+| larp-game | Ported build identification, hook/mip/subrender tables, settings, SGD5, key-cap and PlayStation prompt redraws, GDI fonts and the hook (`install.cpp` places it through larp-loader). | `cpp\test-game.cmd` prints PASS (seed 424242): tables, SGD5, prompt redraws, font outlines and hook request handling match Rust byte for byte on generated cases. Real title files, `hook::install` on a real image and the title offsets remain unverified. [Details](#larp-game) |
 | larp-gpu | C++ crate pending. | The Rust D3D12 backend still provides graphics, presentation and GPU memory services. See the [GPU work](#gpu-work) below. |
 | larp-hle | Partial port. Registry, files, lifecycle, audio/DSP and several Xbox runtime APIs have C++ implementations. | The standalone synthetic fixture passes. GameInput, kernel overrides, XMem, DirectStorage, XG, media, sockets, saves and settings remain open. The D3D12 bridge also needs GPU definitions. [HLE status and codec results](larp-hle/STATUS.md) |
 | apps/larp | Partial executable supports config, PE/import-library and shader inspection, log bundles and NVIDIA profile handling. | `run`, `translate` and `census` are unavailable in the executable. Runtime linkage, title hooks and batch translation still need work. [App status and test coverage](apps/larp/README.md) |
@@ -95,23 +95,57 @@ The HLE test uses the prebuilt C++ dump. The app test uses prebuilt C++
 libraries and can build the Rust references with `-BuildRust`. Set
 `LARP_GAME_DUMP_CPP` to a prebuilt C++ `game-dump.exe` to run the game
 comparison without rebuilding the C++ workspace. The runner builds the
-[Rust example](../crates/larp-game/examples/game-dump.rs) in either mode.
-The full build retry stopped in larp-shader with MSVC C1902 before reaching
-larp-game. The Rust larp-game unit suite passed all 61 tests.
+[Rust example](../crates/larp-game/examples/game-dump/main.rs) in either mode.
+The Rust larp-game unit suite passed all 61 tests.
 The separate [Rust audio test harness](../tools/audio-tests/README.md)
 also needs equivalent coverage for the C++ audio path.
 
 ### larp-loader
 
-Run `cpp\test-loader.cmd [extra-PE-file]` to compare the Rust and C++ loader
-dumps. The default build and the build with `LARP_DIAGNOSTICS=1` passed the
-comparison. The default run with an extra PE matched five real files and 2,560
-damaged copies. A separate preparation run matched all 4,361 System32
-executables and DLLs in its corpus. The script also compares leaf-function
-decoding, console instruction emulation, and relative call targets.
+Status (2026-12-09): the whole crate is ported (`cpp/larp-loader`, one public
+header `include/larp/loader/loader.hpp`, sources in `src/`) and the
+Rust/C++ comparison passes. Nothing is committed; the files are staged.
 
-Live title execution, runtime detours, thread notifications, and crash
-reporting still need end-to-end verification.
+Build: `cpp\build.cmd` builds Zydis 4.1.1 + Zycore (`out\zydis.lib`, in place
+of iced-x86), `out\larp-loader.lib` (C++ plus `replay.asm` and `after.asm`,
+the Rust `global_asm` thunks, assembled with ml64) and `out\loader-dump.exe`.
+Do not run two `build.cmd` at once: they collide on `cpp\out`.
+
+Test: `cpp\test-loader.cmd [extra-PE-file]` builds both `loader-dump` tools
+(`cpp/tools/loader-dump.cpp`, `crates/larp-loader/examples/loader-dump.rs`)
+and compares their output byte for byte. It covers `prepare` on real files and
+6,000 damaged copies; `function_ends`, the data search and `move_data` on
+System32 DLLs the OS maps (RVAs only, so ASLR does not matter); the console
+instruction emulation (`clzero`, zeroing loop, `rdpru`, `rdpid`, `monitorx`,
+`mwaitx`, `clwb`, SSE4a) on 40,000 generated instructions and register sets;
+`detour`/`replace`/`patch`/`call_site`/`call_stub`/`near_data` on a page of
+ours; `is_call_to`; and leaf-function decoding. All passed (the last two steps
+were added after the final full run). An earlier run also matched 4,361 System32
+files and the `LARP_DIAGNOSTICS=1` build.
+
+How the Rust side reaches private items: the example compiles the crate's
+modules into itself with `#[path = "../src/x.rs"]`, mirroring `src/lib.rs`; add
+a module there when `lib.rs` gains one. Emulation tests call `emulate` directly
+(the host CPU is AMD, so the instructions would run natively); the scratch
+memory keeps its page protections fixed because `emulate` remembers what it
+learns about regions. Absolute addresses are normalised in the output.
+
+Deliberate differences from Rust:
+
+- the Rust panic hook is a `std::set_terminate` handler that logs
+  "larp: panic on thread ...";
+- the `OwnTls`/`started_by_rust` save and restore is dropped (it is specific to
+  Rust's std);
+- Zydis replaces iced-x86; where they disagree on garbage bytes the fuzz
+  comparisons would show it (none so far).
+
+Not verified, for whoever continues: loading a real title (`load`,
+`bind_imports`, `spawn_main`), runtime detours on a real image, replay thunks,
+callhook thunks, the after-call thunk, thread notices through the TLS callback,
+stack dumps and `report_unhandled` crash reports. `tls_watch.cpp` (the
+`diagnostics` feature) was written by another session and is covered only by
+the diagnostics-build comparison. Thunk and callhook byte output is not compared
+yet; a `--thunks` mode in both dump tools would be the next test.
 
 ### larp-pe
 
@@ -345,3 +379,33 @@ cache. Running the game with `LARP_SHADER_SAVE=<folder>` writes them
 ```
 cpp\test-shader.cmd
 ```
+
+### larp-game
+
+Status (2026-12-09): ported and checked, apart from what needs the game.
+
+- Sources: `cpp/larp-game/` (`include/larp/game`, `src`). `hooks.cpp`, `mips.cpp`,
+  `subrender.cpp` and `settings.cpp` are tables translated from the Rust data
+  (Rust slices are `std::vector`, tuples `T2`/`T3`; members are in the order the
+  data lists them, which is not always the Rust declaration order). `hook.cpp`
+  is the request handling and has no loader dependency; `install.cpp` is the
+  only file that needs larp-loader's `LoadedImage`.
+- Check: `cpp\test-game.cmd [SEED] [SGD5-FILE]` compares `game-dump` modes
+  `tables`, `sgd5`, `prompts`, `font` and `hook` (and `sgd5-file`) between
+  `cpp/tools/game-dump*.cpp` and `crates/larp-game/examples/game-dump/`.
+  Set `LARP_GAME_DUMP_CPP` to skip the C++ rebuild.
+- The prompts internals are private in Rust, so `cpp\gen-game-copies.cmd` copies
+  `src/prompts*.rs` into `examples/game-dump/gen/` (generated, gitignored) before
+  the Rust build, and the example adds `*_dump.rs` modules to the copies.
+  Nothing in `crates/larp-game/src` changes.
+- The font and hook modes use the machine's GDI fonts on both sides.
+- `larp-core`: `rust::debug_f64` breaks exact shortest-digit ties toward the even
+  digit, Rust toward the larger (`0.57846832275390625` is `...063` in Rust,
+  `...062` in C++). The dump tools correct it with `f64text()` in
+  `cpp/tools/game-dump.hpp`; fixing `debug_f64` itself is open.
+- Open: `hook::install` against a real mapped image and the real offsets
+  (`KNOWN_BUILDS`) need the game; link larp-loader into the game-dump tool when its
+  library exists and add a check that uses a mapped image. `early_pipelines/*.txt`
+  is not referenced by the Rust crate and was not ported. The full `cpp\build.cmd`
+  was last stopped by other sections (larp-shader C1902, larp-hle PDB /FS), not
+  larp-game, which builds on its own.

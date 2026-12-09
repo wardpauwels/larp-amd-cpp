@@ -6,6 +6,8 @@ set "SEED=%~1"
 if not defined SEED set "SEED=11"
 mkdir "%WORK%" || (echo FAIL: creating output directory & exit /b 1)
 
+rem The Rust dump compiles copies of the prompts sources (they are private to the crate).
+call "%~dp0gen-game-copies.cmd" || (echo FAIL: copying the prompts sources & exit /b 1)
 pushd "%ROOT%" || (echo FAIL: opening repository & exit /b 1)
 cargo build --locked --release -p larp-game --example game-dump >"%WORK%\rust-build.log" 2>&1
 set "BUILD_STATUS=%ERRORLEVEL%"
@@ -21,6 +23,9 @@ if defined LARP_GAME_DUMP_CPP (
 )
 call :compare tables "%SEED%" 500 || exit /b 1
 call :compare sgd5 "%SEED%" 3000 || exit /b 1
+call :compare prompts "%SEED%" 200 || exit /b 1
+call :compare font "%SEED%" 1500 || exit /b 1
+call :compare hook "%SEED%" 300 || exit /b 1
 if not "%~2"=="" (
     call :compare sgd5-file "%~2" || exit /b 1
 )

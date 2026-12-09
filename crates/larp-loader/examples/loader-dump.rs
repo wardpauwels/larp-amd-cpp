@@ -366,7 +366,7 @@ const SCRATCH: usize = 0x5000;
 
 fn norm(base: usize, v: u64) -> String {
     let v = v as usize;
-    if v >= base && v <= base + SCRATCH + 0x1000 {
+    if v >= base && v <= base + 0x8000 {
         format!("@{:x}", v - base)
     } else {
         format!("{v:x}")
@@ -555,7 +555,6 @@ fn dump_emulate(out: &mut String, seed: u64, count: u64, full: bool) {
         let before = ctx;
         let mut masked = false;
         let rdpru = code.starts_with(&[0x0F, 0x01, 0xFD]);
-        if full { eprintln!("about to run case {n} bytes {} at {at:x} rax {:x} rcx {:x}", hex(&code), ctx.Rax, ctx.Rcx); }
         let ret = unsafe { console_insn::emulate(&mut ctx) };
         if rdpru && ctx.Rcx as u32 <= 1 {
             masked = true;
@@ -636,7 +635,8 @@ fn dump_patch(out: &mut String) {
         let rel = i32::from_le_bytes(unsafe { std::slice::from_raw_parts((target + 1) as *const u8, 4) }.try_into().unwrap());
         let relay = (target + 5).wrapping_add_signed(rel as isize);
         let copy = original.load(Ordering::Relaxed);
-        let _ = writeln!(out, "  entry {}", hex(unsafe { std::slice::from_raw_parts(target as *const u8, 10) }));
+        let entry = unsafe { std::slice::from_raw_parts(target as *const u8, 10) };
+        let _ = writeln!(out, "  entry {} {}", hex(&entry[..1]), hex(&entry[5..]));
         let _ = writeln!(out, "  copy at relay+{}", copy.wrapping_sub(relay));
         let slot = unsafe { std::slice::from_raw_parts(relay as *const u8, 14 + 10 + 14) };
         let _ = writeln!(out, "  relay {} hook+{:x} {} {}", hex(&slot[..6]), u64::from_le_bytes(slot[6..14].try_into().unwrap()).wrapping_sub(base as u64), hex(&slot[14..24]), hex(&slot[24..30]));
@@ -650,7 +650,8 @@ fn dump_patch(out: &mut String) {
         let rel = i32::from_le_bytes(unsafe { std::slice::from_raw_parts((target + 1) as *const u8, 4) }.try_into().unwrap());
         let relay = (target + 5).wrapping_add_signed(rel as isize);
         let copy = original.load(Ordering::Relaxed);
-        let _ = writeln!(out, "  entry {}", hex(unsafe { std::slice::from_raw_parts(target as *const u8, 17) }));
+        let entry = unsafe { std::slice::from_raw_parts(target as *const u8, 17) };
+        let _ = writeln!(out, "  entry {} {}", hex(&entry[..1]), hex(&entry[5..]));
         let _ = writeln!(out, "  copy at relay+{}", copy.wrapping_sub(relay));
         let slot = unsafe { std::slice::from_raw_parts(relay as *const u8, 14 + 17 + 14) };
         let field = i32::from_le_bytes(slot[14 + 13..14 + 17].try_into().unwrap());
@@ -724,7 +725,8 @@ fn dump_patch(out: &mut String) {
     if r.is_ok() {
         let rel = i32::from_le_bytes(unsafe { std::slice::from_raw_parts((base + 0x240 + 1) as *const u8, 4) }.try_into().unwrap());
         let at = (base + 0x240 + 5).wrapping_add_signed(rel as isize);
-        let _ = writeln!(out, "  now {}", hex(unsafe { std::slice::from_raw_parts((base + 0x240) as *const u8, 7) }));
+        let now = unsafe { std::slice::from_raw_parts((base + 0x240) as *const u8, 7) };
+        let _ = writeln!(out, "  now {} {}", hex(&now[..1]), hex(&now[5..]));
         let _ = writeln!(out, "  stub {}", hex(unsafe { std::slice::from_raw_parts(at as *const u8, stub.len()) }));
     }
     let r = unsafe { call_stub(base + 0x280, &old[..4], &stub) };
