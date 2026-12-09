@@ -1,0 +1,102 @@
+# larp-hle C++ port status
+
+The port is in progress. The HLE section in cpp/build.cmd builds the static
+archive, libopus 1.5.2, and the standalone C++ dump tool.
+The workspace build stopped before HLE in larp-shader with MSVC C1902
+(program database manager mismatch). The HLE section can be checked
+independently using the existing C++ dependency libraries.
+
+## Implemented code
+
+- Registry and host import policy, title and image state, virtual drives and
+  file APIs, thread placement, and wait interception.
+- APU heap and SHAPE, XMA playback plumbing, Opus APU and sample-rate
+  conversion, and DSP convolution.
+- Runtime dispatch, task queues and async blocks, offline user, package,
+  store, networking, system, title, display, speech, persistent storage, and
+  system dialogs.
+- Window lifecycle and theme, first-person camera mode, and rain height
+  range snapshot.
+- Direct3D HLE export bridge. Its GPU implementation and XMem allocator
+  bindings remain link dependencies.
+- DirectStorage destination overlap index. The DirectStorage scheduler
+  and data path remain pending.
+
+## Verification
+
+Run cpp\test-hle.cmd after building the dump tool. It compares binary
+stdout from the Rust and C++ tools. A supplied manifest replaces the
+synthetic default. A second argument can supply a single raw Opus packet.
+
+The default fixture passes byte for byte for manifest parsing, APU heap
+address translation, camera-mode transitions, a 1,024-sample DSP
+convolution, and the decoded 960-sample Opus silence packet.
+
+A generated 440 Hz tone packet produced 960 samples in each decoder.
+618 float samples differed, with maximum absolute error about 5.96e-8.
+The comparison retains exact float bits and reports FAIL for this input.
+The codec probe calls libopus and opus-pure directly. APU command and
+conversion parity, XMA decoding on title inputs, and broader Opus parity
+remain unverified.
+
+## Remaining integration
+
+GameInput and its device backends, kernel overrides, XMem, DirectStorage
+queues and data processing, XG, media, socket overrides, game saves,
+mouse hooks, and settings remain to be ported. GameInput mouse hooks are
+also needed to link the window lifecycle path. The registry still covers
+only the imported modules currently wired into the C++ port.
+
+The bridge, HDR, wait attribution, GPU memory notifications, fullscreen
+and the GPU report callbacks need the C++ larp-gpu definitions. Loader
+integration, title lifecycle, live input, streaming, rendering, and
+playback need an end-to-end link and a running title.
+
+## Handover: where the port stands (read this to continue)
+
+Rust source: `crates/larp-hle/src` (about 27.8k lines). Style and conventions:
+one `include/larp/hle/modules/<name>.hpp` and `src/modules/<name>.cpp` per
+Rust module; runtime-area objects use `xgameruntime::Methods<N>` vtables
+(`slot(&fn)`, `missing<N>`), plain exports use `hle_export("Name", &fn)` or
+`LARP_HLE_EXPORT`. Host functions come from `host<F, "dll", "Name">()`
+(host.hpp). Logging targets are `larp_hle::modules::<name>`. windows.h is
+included by hle.hpp, so `E_INVALIDARG`, `E_FAIL`, `S_OK` and the like are its
+macros; do not redeclare them.
+
+Done (written in C++, syntax-checked with `check.cmd`, wired in build.cmd):
+registry, runtime (title manifest, image paths), util/arc/host helpers, dsp,
+audio (APU heap, SHAPE, XMA thread, ACP), apu (libopus), xasync, placement,
+files (virtual drives and file hooks), storage, speech, theme, waits
+(`_ReturnAddress` replaces the Rust naked-asm `Sleep`), lifecycle, xgame,
+xuser, xsystem (+ registry device type), xpackage, xgameui, xnetworking,
+display, xstore, d3d12x, xgameruntime, firstperson, rainrange.
+
+Not yet ported (Rust file, lines):
+- kernel.rs (631), net.rs (879), media.rs (464), xg.rs (609), xmem.rs (1592),
+  xgamesave.rs (924)
+- dstorage.rs (1337), dstorage/store.rs (1250), dstorage/stats.rs (312);
+  dstorage/destinations.rs is done
+- gameinput.rs (1671) and gameinput/{mnk 928, mouse 693, playstation 1950,
+  sdl 579, script 341, stats 482}; only mnk.hpp/mouse.hpp declarations exist,
+  and lifecycle.cpp needs them (`enabled`, `mouse_captured`, `on_raw_input`,
+  `native_mouse_enabled`, `on_button`, `on_focus_lost`, `refresh_cursor_clip`,
+  `VK_TOGGLE`, `VK_SENS_DOWN/UP`, `toggle_capture`, `adjust_mouse_sensitivity`,
+  `register_raw_mouse`, `mouse::handle_window_message`)
+- mousehook, settings (+ settings/file, settings/menu), and the final
+  `modules::all()` order (kernel, xgameruntime, gameinput, d3d12x, audio, dsp,
+  xg, apu, media, dstorage, files, lifecycle, net, placement, waits, xmem,
+  xsystem) and `trainer()` (env `LARP_TRAINER` or `DARNER_TRAINER` equal to 1)
+- Calls into larp-gpu stay declared in `deps.hpp` (no C++ larp-gpu yet);
+  larp-loader and larp-game now exist in C++, so replace the matching
+  `deps.hpp` declarations with their real headers (`larp/loader/loader.hpp`:
+  `log_crash`, `locate`, `disable_thread_calls`, `note_title_output`,
+  `report_unhandled`; `larp/game/*.hpp` for settings, hooks, prompts).
+
+Known gaps: the LARP_VOICE_LOG diagnostics of apu are not ported; the Rust
+unit tests after audio.rs line 1486 and xasync.rs line 1113 were not read, so
+test parity there is unchecked. Nothing here has run against a title.
+
+Notes: use PowerShell for `cpp\build.cmd` and `cpp\larp-hle\check.cmd`
+(Bash hangs on cmd). Edit build.cmd's larp-hle section with small targeted
+edits; other sessions edit other sections. Do not modify Rust `src`. Stage
+with `git add`; do not commit unless asked.

@@ -1,0 +1,193 @@
+# One command line per case (after `larp`), split on spaces; "double quotes" group.
+# Lines of `@color` switch the next cases to CLICOLOR_FORCE=1 and `@plain` back.
+@plain
+--help
+-h
+-V
+--version
+-hV
+-Vh
+--help --version
+-V -h
+--version config
+--lang
+--lang x
+--lang=
+--lang --foo
+--lang --help
+--lang -h config
+--lang x config
+--lang=de config
+--LANG x config
+-x
+-xh
+-hx
+--imports
+foo
+cnsus
+hlp
+inspekt
+""
+help
+help help
+help inspect
+help census
+help lib-exports
+help shader-info
+help translate
+help run
+help config
+help zip-logs
+help nv-profile
+help foo
+help run foo
+help inspect foo
+help help foo
+help -h
+help --help
+help --lang x
+help inspect --lang x
+inspect
+inspect --help
+inspect -h
+inspect --bogus
+inspect -x f
+inspect -xh f
+inspect a b
+inspect --imports
+inspect --exports
+inspect --import f
+inspect --export f
+inspect f --exports=1
+inspect f --imports=
+inspect f --lang
+inspect f --lang x --lang y
+inspect f -- --imports
+inspect -- f
+inspect ""
+inspect --imports --imports f
+inspect --version f
+inspect -V f
+inspect f -V
+census --help
+census --strict --strict
+census --strict=1
+census --miss
+census --missing --strict --miss
+census -- a b
+census ""
+census a "" b
+lib-exports
+lib-exports a b
+lib-exports --list
+lib-exports --lis x
+lib-exports -h
+shader-info --verbos
+shader-info --verbose --disasm --disas
+shader-info --help
+translate --jobs
+translate --jobs x
+translate --jobs -1
+translate --jobs ""
+translate --jobs 99999999999999999999
+translate --jobs=+3 --job
+translate --job
+translate --jobs 1 --jobs 2
+translate --validate --pipelines --list --lis
+translate --help
+run
+run --help
+run -h
+run x --console foo
+run x --console series
+run x --console series-q
+run x --console
+run x --console=a --console=b
+run x --unimplemented
+run x --unimplemented --strict
+run --unimplemented --strict x
+run x --unimplemented zer
+run --console series-s
+run --execute --strict
+run --execute --strict --exec
+run x --budget
+run x --stream-budge
+run x --card-bud
+run x --st
+run x --execut
+run x --stream-budget
+run x --stream-budget 99999999999999999999
+run x --stream-budget ""
+run x --stream-budget abc
+run x --stream-budget -5
+run x --stream-budget=-5
+run x --card-budget 1 --card-budget 2
+run x --execute=true
+run x --strict=
+run x y
+run x -- a -b --c
+run -- x
+run -- x y
+run x -- --execute
+run x --console series-s -- --console
+run --stream-budget=5 --card-budget=6
+run --strict
+config
+config extra
+config --bogus
+config --lan
+config --lang
+config --help
+config -h
+config --version
+config -V
+config -x
+config --lang x --lang y
+config -- a
+zip-logs --help
+zip-logs -h
+zip-logs x
+zip-logs --bogus
+nv-profile --help
+nv-profile --mb
+nv-profile --mb abc
+nv-profile --mb 12 --mb 14
+nv-profile --mb=-1
+nv-profile --mb 99999999999
+nv-profile --m 5
+nv-profile --exe
+nv-profile --exe a --exe
+nv-profile --exe a b
+nv-profile --mb 5 --exe a --exe b --remov
+nv-profile --remove --remove
+nv-profile --remove=1
+@color
+--help
+inspect --help
+run --help
+foo
+cnsus
+inspect
+inspect --bogus
+inspect --import f
+inspect f --exports=1
+census --strict --strict
+census --strict=1
+run x --console series
+run x --console foo
+run x --console=a --console=b
+run x --unimplemented
+run --console series-s
+run --execute --strict
+run -- x
+run x --st
+run x --stream-budget abc
+--lang x
+--lang
+help foo
+help run foo
+nv-profile --mb abc
+nv-profile --m 5
+translate --jobs
+inspect ""
+inspect f --lang
