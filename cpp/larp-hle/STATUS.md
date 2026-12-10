@@ -2,8 +2,8 @@
 
 The port is in progress. The HLE section in cpp/build.cmd builds the static
 archive, libopus 1.5.2, and the standalone C++ dump tool.
-The workspace build stopped before HLE when MSVC reported C1902 (program
-database manager mismatch) compiling larp-shader's `sources.gen.cpp`.
+The shader and game compiles use embedded debug information (`/Z7`), as
+the loader does, to avoid the shared compiler PDB that caused MSVC C1902.
 With libopus sources and the C++ core, formats and Tracy libraries already
 in `cpp\out`, `cpp\build.cmd hle` rebuilds the HLE archive and dump tool
 independently. Set `LARP_DIAGNOSTICS=1` for both build and test commands to
@@ -30,10 +30,12 @@ exercise the diagnostics variant.
 Run `cpp\test-hle.cmd` after building the dump tool. The synthetic fixture
 covers manifest parsing, APU heap address translation, camera modes, DSP
 convolution, APU activate/process commands with a pitch ramp, buffered
-stereo PCM output and flushing, and Win32 attributes for mounted paths.
+stereo PCM output and flushing, and Win32 attributes, opening, reading,
+EOF and error codes for mounted paths.
 The XAsync probe checks manual completion dispatch, retry after a short
 result buffer, exclusive result retrieval by concurrent callers, and
-cancellation of a delayed callback when its queue terminates.
+cancellation of a delayed callback when its queue terminates, and reuse of
+an async block while its canceled worker finishes.
 It invokes the registered Sleep hook. The C++ probe checks caller
 attribution and forwarding to host Sleep through a stand-in GPU callback.
 A supplied manifest replaces the synthetic default. A second argument
@@ -46,8 +48,15 @@ sample must be finite and within one float32 epsilon (2^-23, approximately
 generated 440 Hz packet has 960 samples and a maximum absolute error of
 5.96046e-8. Both probes use the decoders directly. Separately, the formats
 dump matched byte for byte on 3,000 generated XMA cases with seed 424242.
-Title XMA, broader Opus coverage, the C++ audio concurrency harness,
-broader XAsync parity, and live GPU wait reporting still need verification.
+It also matched on four [FFmpeg XMA corpus files](https://samples.ffmpeg.org/game-formats/xma/)
+and eight damaged variants per file (seed 424242). Extract each RIFF
+`data` chunk and pass it to both formats dumps as
+`xma-file CHANNELS RATE 424242 8 RAW_FILE`. `Title_Call.xma` and
+`st000.xma` are stereo at 48 kHz. `M02_bvo01_14.xma` and
+`U02_bvo01_08.xma` are mono at 44.1 kHz. All four originals produced PCM
+without decoder errors. The dump limits the frame walk to 400 frames.
+The project-specific title corpus is tracked in #14, broader audio
+harness parity in #15, and live-title integration in #18.
 
 ## Remaining integration
 
@@ -102,9 +111,8 @@ Not yet ported (Rust file, lines):
   `log_crash`, `locate`, `disable_thread_calls`, `note_title_output`,
   `report_unhandled`; `larp/game/*.hpp` for settings, hooks, prompts).
 
-The LARP_VOICE_LOG Opus stream-position diagnostics are ported. The Rust
-audio suite and XAsync block reuse after cancellation still need equivalent
-C++ coverage.
+The LARP_VOICE_LOG Opus stream-position diagnostics are ported. The
+remaining audio suite coverage is tracked in #15.
 Nothing here has run against a title.
 
 Notes: use PowerShell for `cpp\build.cmd` and `cpp\larp-hle\check.cmd`
