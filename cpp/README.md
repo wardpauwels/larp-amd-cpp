@@ -16,7 +16,7 @@ Output goes to `cpp\out` (not committed).
 
 ## Migration status
 
-Snapshot of the checkout on 2026-12-09. A parity result applies to the inputs
+Snapshot of the checkout on 2026-12-10. A parity result applies to the inputs
 and entry points exercised by that check.
 
 | Rust workspace component | C++ progress | Evidence and remaining work |
@@ -29,7 +29,7 @@ and entry points exercised by that check.
 | larp-shader | Partial port with DXBC/DXIL, BVH, GFX10, native programs, IR, structuring, resource and I/O analysis, and DXIL emission code. | Container and constant parity recorded. GFX10/native/SSA comparisons are wired up. Emitted-shader parity matches Rust on all 19,076 shaders of the amd-4.6 bundle, including DXIL bytes and host bindings. DXIL validation and host pipeline checks remain open. [Details](#larp-shader) |
 | larp-loader | Ported image preparation, relocations and imports, TLS/thread handling, detours and crash support. | `cpp\test-loader.cmd` prints PASS: prepare, mapped-image search/move, console emulation, detours and thunk bytes match Rust. The optional title probe covers mapping, stub import binding and replay placement. Live title execution and crash reports remain unverified. [Details](#larp-loader) |
 | larp-game | Ported build identification, hook/mip/subrender tables, settings, SGD5, key-cap and PlayStation prompt redraws, GDI fonts and the hook (`install.cpp` places it through larp-loader). | `cpp\test-game.cmd` prints PASS (seed 424242): tables, SGD5, prompt redraws, font outlines and hook request handling match Rust byte for byte on generated cases. Real title files, `hook::install` on a real image and the title offsets remain unverified. [Details](#larp-game) |
-| larp-gpu | C++ crate pending. | The Rust D3D12 backend still provides graphics, presentation and GPU memory services. See the [GPU work](#gpu-work) below. |
+| larp-gpu | Partial D3D12 host core. Device and DXGI, queues and fences, command allocators and lists, root and command signatures, resources and descriptors, barrier translation, GPU heap placement, streaming pager and heap-feed primitives. | The ABI and bookkeeping dumps match Rust. The D3D12 smoke test covers copies, clears, descriptor reads, heap-feed readback and pager reuse. See [GPU work](#gpu-work) for coverage and remaining integration. |
 | larp-hle | Partial port. Registry, files, lifecycle, audio/DSP and several Xbox runtime APIs have C++ implementations. | The standalone fixture covers APU PCM conversion, virtual-drive attributes, Sleep interception and concurrent XAsync result retrieval. Generated Opus silence and tone packets pass the documented tolerance. Title XMA, audio concurrency, XAsync cancellation and live GPU integration need coverage. [HLE status and codec results](larp-hle/STATUS.md) |
 | apps/larp | Partial executable supports config, PE/import-library and shader inspection, log bundles and NVIDIA profile handling. | `run`, `translate` and `census` are unavailable in the executable. Runtime linkage, title hooks and batch translation still need work. [App status and test coverage](apps/larp/README.md) |
 
@@ -45,6 +45,42 @@ areas:
 | Pipelines and shaders | Pipeline creation, translation and replacement, shader and pipeline caches, ray tracing and BVH integration. |
 | Presentation and vendor features | Frame pacing, fullscreen/borderless and HDR, overlay and capture, upscaling and frame generation, Reflex and Anti-Lag. |
 | Profiling and diagnostics | GPU memory and frame reports, Tracy events, PIX and optional Aftermath. |
+
+The C++ device ABI covers feature queries, frame events, CPU fence delivery,
+allocation and upload footprints, heap and buffer objects, native textures,
+shader-visible descriptor mirrors, and title-list copies, clears, barriers,
+writes and waits. The host can create graphics and compute pipeline states
+and retry an incompatible cached blob. The D3D12MA sources include the
+vendored SEH guard used around native pipeline compilation.
+
+Run `cpp\test-gpu.cmd` with `LARP_DIAGNOSTICS` unset and with it set to `1`.
+The runner compares the Rust and C++ device ABI dumps and a separate
+2,048-iteration bookkeeping trace byte for byte. It exercises descriptor
+allocation and release, barrier translation and subresource tracking, region
+queries, page allocation and coalescing, and heap-feed range clipping. The
+hardware smoke test exercises the D3D12 host and title objects, checks texture
+and heap-feed readback, and tests Windows page commitment and recycling
+across a simulated in-flight storage read. A sample of 704 shaders across
+the local title's `created-shaders.bin` matched in the standalone translator
+comparison, including the emitted DXIL and binding hashes.
+
+`LARP_GPU_TRACY=1` enables the smoke test's profiling client. A local
+`tracy-catch` capture recorded list close, reset, barrier, clear, texture copy
+and dynamic descriptor allocation zones with `LARP_TRACY_FINE=1`. For strict
+D3D12 validation set `LARP_GPU_REQUIRE_VALIDATION=1`. With Windows Graphics
+Tools installed, the smoke test requires GPU-based validation and checks
+debug message queues for both D3D12 devices. `LARP_GPU_AGILITY=1` builds the
+smoke test against the app's SDK selection when its matching redistributable
+is available in `cpp\out\D3D12`. The hardware run here passed with the debug
+interfaces unavailable. The strict check still needs a Graphics Tools
+environment.
+
+The pager and graphics heap feed have standalone entry points. Title XMem
+and streamed resource map integration, sparse residency, GPU memory
+synchronization and submission retirement remain open. Translated draw,
+dispatch and indirect execution, pipeline cache integration, and measured
+queries also remain open. Running-title work is tracked in
+[#18](https://github.com/wardpauwels/larp-amd-cpp/issues/18).
 
 ### Cutover checklist
 
@@ -89,7 +125,7 @@ generated cases from one seeded generator (xorshift64*) instead.
 Parity scripts:
 `cpp\test-pe.cmd`, `cpp\test-formats.cmd`, `cpp\test-core.cmd`,
 `cpp\test-tracy.cmd`, `cpp\test-pipeline.cmd`, `cpp\test-shader.cmd`,
-`cpp\test-loader.cmd`, `cpp\test-game.cmd`, `cpp\test-hle.cmd` and `cpp\test-app.cmd`.
+`cpp\test-loader.cmd`, `cpp\test-game.cmd`, `cpp\test-gpu.cmd`, `cpp\test-hle.cmd` and `cpp\test-app.cmd`.
 The HLE test uses the prebuilt C++ dump. The app test uses prebuilt C++
 libraries and can build the Rust references with `-BuildRust`. Set
 `LARP_GAME_DUMP_CPP` to a prebuilt C++ `game-dump.exe` to run the game

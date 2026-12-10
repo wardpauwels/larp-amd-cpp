@@ -73,6 +73,27 @@ cl %CXXFLAGS% %TRACYDEFS% %TRACYINC% /c "%T%\tracy.cpp" /Fo"%TO%\tracy-on.obj" /
 lib /nologo /LTCG /OUT:"%OUT%\larp-tracy-on.lib" "%TO%\tracy-on.obj" "%TO%\TracyClient.obj" || exit /b 1
 set TRACYLIBS=ws2_32.lib dbghelp.lib advapi32.lib user32.lib
 
+rem --- larp-gpu ---
+set "GPUTRACYDEFS="
+set "GPUTRACYLIBS="
+if /i "%LARP_GPU_TRACY%"=="1" set GPUTRACYDEFS=%TRACYDEFS%
+if /i "%LARP_GPU_TRACY%"=="1" set GPUTRACYLIBS="%OUT%\larp-tracy-on.lib" "%OUT%\larp-core.lib" %TRACYLIBS%
+if not exist "%OUT%\obj\gpu" mkdir "%OUT%\obj\gpu"
+set "GPUOBJ=%OUT%\obj\gpu"
+set "GPUINC=%SRC%larp-gpu\include"
+set "D3D12MA=%SRC%..\crates\larp-gpu\d3d12ma"
+cl %CXXFLAGS:/Zi=/Z7% %LARPDIAG% %GPUTRACYDEFS% %TRACYINC% /I"%GPUINC%" /I"%SRC%larp-formats\include" /c "%SRC%larp-gpu\src\*.cpp" /Fo"%GPUOBJ%\\" || exit /b 1
+cl /nologo /std:c++17 /O2 /MD /EHsc /W0 /c "%D3D12MA%\D3D12MemAlloc.cpp" "%D3D12MA%\shim.cpp" /Fo"%GPUOBJ%\\" || exit /b 1
+cl /nologo /O2 /MD /W0 /TC /c "%D3D12MA%\seh_guard.c" /Fo"%GPUOBJ%\seh_guard.obj" || exit /b 1
+lib /nologo /LTCG /OUT:"%OUT%\larp-gpu.lib" "%GPUOBJ%\allocators.obj" "%GPUOBJ%\barriers.obj" "%GPUOBJ%\cardmem.obj" "%GPUOBJ%\descriptor.obj" "%GPUOBJ%\device.obj" "%GPUOBJ%\dxgi.obj" "%GPUOBJ%\fence.obj" "%GPUOBJ%\frame.obj" "%GPUOBJ%\heapfeed.obj" "%GPUOBJ%\heapfeed_transfer.obj" "%GPUOBJ%\host.obj" "%GPUOBJ%\list.obj" "%GPUOBJ%\native_descriptor.obj" "%GPUOBJ%\object.obj" "%GPUOBJ%\pager.obj" "%GPUOBJ%\pager_arena.obj" "%GPUOBJ%\query.obj" "%GPUOBJ%\queue.obj" "%GPUOBJ%\regions.obj" "%GPUOBJ%\resource.obj" "%GPUOBJ%\resource_layout.obj" "%GPUOBJ%\root.obj" "%GPUOBJ%\signature.obj" "%GPUOBJ%\slotfree.obj" "%GPUOBJ%\texheap.obj" "%GPUOBJ%\title_descriptor.obj" "%GPUOBJ%\title_list.obj" "%GPUOBJ%\title_resource.obj" "%GPUOBJ%\D3D12MemAlloc.obj" "%GPUOBJ%\shim.obj" "%GPUOBJ%\seh_guard.obj" || exit /b 1
+set "GPUAGILITY="
+if /i "%LARP_GPU_AGILITY%"=="1" set GPUAGILITY="%SRC%apps\larp\src\agility.cpp"
+if /i "%~1"=="gpu" (
+    cl %CXXFLAGS% %GPUTRACYDEFS% %TRACYINC% /I"%GPUINC%" "%SRC%tools\gpu-dump.cpp" "%OUT%\larp-gpu.lib" "%OUT%\larp-formats.lib" d3d12.lib dxgi.lib %GPUTRACYLIBS% /Fo"%GPUOBJ%\\" /Fd"%OUT%\gpu-dump.pdb" /Fe"%OUT%\gpu-dump.exe" || exit /b 1
+    cl %CXXFLAGS% %GPUTRACYDEFS% %TRACYINC% /I"%GPUINC%" "%SRC%tools\gpu-smoke.cpp" %GPUAGILITY% "%OUT%\larp-gpu.lib" "%OUT%\larp-formats.lib" d3d12.lib dxgi.lib d3dcompiler.lib %GPUTRACYLIBS% /Fo"%GPUOBJ%\\" /Fd"%OUT%\gpu-smoke.pdb" /Fe"%OUT%\gpu-smoke.exe" || exit /b 1
+    exit /b 0
+)
+
 rem --- the downloaded libraries (fetch-deps.ps1: zlib, Zydis, libopus) ---
 powershell -NoProfile -ExecutionPolicy Bypass -File "%SRC%fetch-deps.ps1" || exit /b 1
 set "DEPS=%OUT%\deps"
