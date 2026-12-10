@@ -82,10 +82,10 @@ if not exist "%OUT%\obj\gpu" mkdir "%OUT%\obj\gpu"
 set "GPUOBJ=%OUT%\obj\gpu"
 set "GPUINC=%SRC%larp-gpu\include"
 set "D3D12MA=%SRC%..\crates\larp-gpu\d3d12ma"
-cl %CXXFLAGS:/Zi=/Z7% %LARPDIAG% %GPUTRACYDEFS% %TRACYINC% /I"%GPUINC%" /I"%SRC%larp-formats\include" /c "%SRC%larp-gpu\src\*.cpp" /Fo"%GPUOBJ%\\" || exit /b 1
+cl %CXXFLAGS:/Zi=/Z7% %LARPDIAG% %GPUTRACYDEFS% %TRACYINC% /I"%GPUINC%" /I"%D3D12MA%" /I"%SRC%larp-formats\include" /c "%SRC%larp-gpu\src\*.cpp" /Fo"%GPUOBJ%\\" || exit /b 1
 cl /nologo /std:c++17 /O2 /MD /EHsc /W0 /c "%D3D12MA%\D3D12MemAlloc.cpp" "%D3D12MA%\shim.cpp" /Fo"%GPUOBJ%\\" || exit /b 1
 cl /nologo /O2 /MD /W0 /TC /c "%D3D12MA%\seh_guard.c" /Fo"%GPUOBJ%\seh_guard.obj" || exit /b 1
-lib /nologo /LTCG /OUT:"%OUT%\larp-gpu.lib" "%GPUOBJ%\allocators.obj" "%GPUOBJ%\barriers.obj" "%GPUOBJ%\cardmem.obj" "%GPUOBJ%\descriptor.obj" "%GPUOBJ%\device.obj" "%GPUOBJ%\dxgi.obj" "%GPUOBJ%\fence.obj" "%GPUOBJ%\frame.obj" "%GPUOBJ%\heapfeed.obj" "%GPUOBJ%\heapfeed_transfer.obj" "%GPUOBJ%\host.obj" "%GPUOBJ%\list.obj" "%GPUOBJ%\native_descriptor.obj" "%GPUOBJ%\object.obj" "%GPUOBJ%\pager.obj" "%GPUOBJ%\pager_arena.obj" "%GPUOBJ%\query.obj" "%GPUOBJ%\queue.obj" "%GPUOBJ%\regions.obj" "%GPUOBJ%\resource.obj" "%GPUOBJ%\resource_layout.obj" "%GPUOBJ%\root.obj" "%GPUOBJ%\signature.obj" "%GPUOBJ%\slotfree.obj" "%GPUOBJ%\texheap.obj" "%GPUOBJ%\title_descriptor.obj" "%GPUOBJ%\title_list.obj" "%GPUOBJ%\title_resource.obj" "%GPUOBJ%\D3D12MemAlloc.obj" "%GPUOBJ%\shim.obj" "%GPUOBJ%\seh_guard.obj" || exit /b 1
+lib /nologo /LTCG /OUT:"%OUT%\larp-gpu.lib" "%GPUOBJ%\allocators.obj" "%GPUOBJ%\barriers.obj" "%GPUOBJ%\cardmem.obj" "%GPUOBJ%\descriptor.obj" "%GPUOBJ%\device.obj" "%GPUOBJ%\dxgi.obj" "%GPUOBJ%\fence.obj" "%GPUOBJ%\frame.obj" "%GPUOBJ%\heapfeed.obj" "%GPUOBJ%\heapfeed_transfer.obj" "%GPUOBJ%\host.obj" "%GPUOBJ%\list.obj" "%GPUOBJ%\native_descriptor.obj" "%GPUOBJ%\object.obj" "%GPUOBJ%\pager.obj" "%GPUOBJ%\pager_arena.obj" "%GPUOBJ%\pager_title.obj" "%GPUOBJ%\query.obj" "%GPUOBJ%\queue.obj" "%GPUOBJ%\regions.obj" "%GPUOBJ%\resource.obj" "%GPUOBJ%\resource_layout.obj" "%GPUOBJ%\root.obj" "%GPUOBJ%\signature.obj" "%GPUOBJ%\slotfree.obj" "%GPUOBJ%\sparse.obj" "%GPUOBJ%\texheap.obj" "%GPUOBJ%\title_descriptor.obj" "%GPUOBJ%\title_list.obj" "%GPUOBJ%\title_resource.obj" "%GPUOBJ%\D3D12MemAlloc.obj" "%GPUOBJ%\shim.obj" "%GPUOBJ%\seh_guard.obj" || exit /b 1
 set "GPUAGILITY="
 if /i "%LARP_GPU_AGILITY%"=="1" set GPUAGILITY="%SRC%apps\larp\src\agility.cpp"
 if /i "%~1"=="gpu" (

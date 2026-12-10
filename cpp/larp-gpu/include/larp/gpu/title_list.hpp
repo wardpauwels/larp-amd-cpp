@@ -4,6 +4,7 @@
 #include <larp/gpu/title_descriptor.hpp>
 #include <d3d12.h>
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <variant>
@@ -92,7 +93,35 @@ struct FootprintTransfer {
     HRESULT run() const;
 };
 
-using ListStep = std::variant<MemoryCopy, MemoryWrite, MemoryWait, TextureCopy, TitleBarriers, TitleClear, FootprintTransfer>;
+namespace query { class Tracker; }
+
+struct TitleQueryControl {
+    object::Retained heap;
+    UINT index;
+    bool begin;
+    void run(query::Tracker& tracker) const;
+};
+
+struct TitleQueryResolve {
+    object::Retained heap;
+    object::Retained output;
+    UINT64 address;
+    UINT first;
+    UINT count;
+    void run() const;
+};
+
+enum class HostWorkKind { draw, dispatch };
+using HostWorkRecorder = std::function<void(ID3D12GraphicsCommandList7&)>;
+
+struct HostWork {
+    HostWorkKind kind;
+    HostWorkRecorder encode;
+    HRESULT run(query::Tracker& tracker) const;
+};
+
+using ListStep = std::variant<MemoryCopy, MemoryWrite, MemoryWait, TextureCopy, TitleBarriers, TitleClear,
+                              FootprintTransfer, TitleQueryControl, TitleQueryResolve, HostWork>;
 using UploadBlocks = std::vector<std::unique_ptr<unsigned char[]>>;
 
 struct TitleRecording {
@@ -116,5 +145,10 @@ HRESULT WINAPI create_title_list_x(const object::Object* device, const TitleList
                                    const object::Object* allocator, const object::Object* pipeline,
                                    const object::Iid* iid, const object::Object** out);
 TitleRecording take_title_list(const object::Object* list);
+
+// Records work after the front end has translated its pipeline and descriptors.
+// Hold every resource used by the native encoder in the callback's captures.
+// An empty draw records the title's attempt for occlusion fallback accounting.
+void record_host_work(const object::Object* list, HostWorkKind kind, HostWorkRecorder encode);
 
 } // namespace larp::gpu

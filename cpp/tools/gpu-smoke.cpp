@@ -1,3 +1,5 @@
+#include "gpu-query-smoke.hpp"
+
 #include <d3dcompiler.h>
 #include <larp/tracy/tracy.hpp>
 
@@ -21,11 +23,13 @@
 #include <larp/gpu/query.hpp>
 #include <larp/gpu/signature.hpp>
 #include <larp/gpu/slotfree.hpp>
+#include <larp/gpu/sparse.hpp>
 #include <larp/gpu/texheap.hpp>
 #include <larp/gpu/title_descriptor.hpp>
 #include <larp/gpu/title_list.hpp>
 #include <larp/gpu/title_resource.hpp>
 
+#include <algorithm>
 #include <array>
 #include <barrier>
 #include <chrono>
@@ -33,6 +37,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <thread>
 
 namespace {
@@ -701,6 +706,59 @@ bool check_pager_arena() {
         arena.give(reused, 65537, false) && arena.used() == 0;
 }
 
+bool check_title_pager() {
+    using namespace larp::gpu::pager;
+    constexpr auto pages = 8;
+    const auto release_base = [](std::byte* ptr) { VirtualFree(ptr, 0, MEM_RELEASE); };
+    const std::unique_ptr<std::byte, decltype(release_base)> base(
+        static_cast<std::byte*>(VirtualAlloc(nullptr, pages * page_size, MEM_RESERVE, PAGE_NOACCESS)), release_base);
+    if (!base) return false;
+
+    std::mutex title_mutex;
+    const auto enter = [](void* lock) { static_cast<std::mutex*>(lock)->lock(); };
+    const auto leave = [](void* lock) { static_cast<std::mutex*>(lock)->unlock(); };
+    std::uint64_t used = 0, budget = 768ull << 20, peak = 0;
+    std::uint8_t starved = 0;
+    std::array<std::uint64_t, 10> categories{1ull << 20, 32ull << 20, 33ull << 20, 384ull << 20};
+    const TitleCounters counters{&title_mutex, enter, leave, &used, &budget, &peak, &starved, categories};
+    const TitlePagerOptions options{.asked_budget = 384ull << 20, .paused = [] { return true; }};
+    const auto pager = TitlePager::open(base.get(), pages * page_size, counters, options);
+    if (!pager || budget != 384ull << 20 || categories[0] != 1ull << 20 || categories[1] != 32ull << 20 ||
+        categories[2] != 165 * (1ull << 20) / 10 || categories[3] != 192ull << 20) return false;
+
+    const auto start = reinterpret_cast<std::uintptr_t>(base.get());
+    ResourceMap map{3, 1, 0, 0, 0};
+    std::array<ResourceChunk, 4> chunks{{{0, 0, 0}, {0, 0, 9000}, {0, 0, 65537}, {0, 0, 64}}};
+    if (!pager->allocate(map, chunks) || used != 4 * page_size || peak != used || map.base != start ||
+        chunks[1].destination != start + slot_size || chunks[2].destination != start + 2 * page_size ||
+        chunks[3].destination != start + page_size) return false;
+    pager->release(map, chunks);
+    if (used != 0) return false;
+
+    ResourceMap refused{2, 0, 0, 0, 7};
+    std::array<ResourceChunk, 2> too_large{{{0, 0, 0}, {0, 0, 16 * page_size}}};
+    if (pager->allocate(refused, too_large) || used != 0 || refused.base != 7) return false;
+
+    ResourceMap trim{1, 0, 0, 0, 0};
+    std::array<ResourceChunk, 1> partial{{{0, 0, 62000}}};
+    if (!pager->allocate(trim, partial) || trim.base != start || used != page_size) return false;
+    trim.kept_slots = 2;
+    pager->release(trim, partial);
+    if (used != page_size) return false;
+    trim.kept_slots = 0;
+    partial.front().bytes = 2 * slot_size;
+    pager->release(trim, partial);
+    if (used != 0) return false;
+
+    used = budget;
+    partial.front().bytes = 100;
+    if (!pager->allocate(trim, partial) || used != budget + page_size) return false;
+    pager->release(trim, partial);
+    if (used != budget || starved) return false;
+    used = 768ull << 20;
+    return !pager->allocate(trim, partial) && starved == 1;
+}
+
 bool check_region_ranges() {
     larp::gpu::RegionRanges regions;
     if (regions.contains(8, 0) || regions.meets(8, 8)) return false;
@@ -1217,6 +1275,79 @@ bool copy_buffer(const larp::gpu::Host& host) {
     return match;
 }
 
+bool check_sparse_buffers(const larp::gpu::Host& host) {
+    using namespace larp::gpu;
+    constexpr auto tile = sparse::tile_size;
+    auto buffer = sparse::Buffer::create(host, 3 * tile + 1, tile, D3D12_RESOURCE_STATE_COMMON,
+                                         sparse::BufferClass::positions);
+    if (!buffer && buffer.error() == DXGI_ERROR_UNSUPPORTED) {
+        std::puts("SKIP: tiled resources unavailable");
+        return true;
+    }
+    if (!buffer || (*buffer)->width() != 4 * tile || (*buffer)->span(4 * tile, 1)) return false;
+
+    const auto upload = create_upload_buffer(host, 2 * tile);
+    const auto readback = create_readback_buffer(host, 2 * tile);
+    if (!upload || !readback) return false;
+
+    D3D12_RANGE empty{0, 0};
+    D3D12_RANGE bytes{0, 2 * tile};
+    void* data = nullptr;
+    if (FAILED((*upload)->Map(0, &empty, &data))) return false;
+    std::memset(data, 0xe9, tile);
+    std::memset(static_cast<unsigned char*>(data) + tile, 0x31, tile);
+    (*upload)->Unmap(0, &bytes);
+
+    const auto submit = [&](const HostQueue& queue, auto&& record) {
+        const auto type = queue.queue->GetDesc().Type;
+        Microsoft::WRL::ComPtr<ID3D12CommandAllocator> allocator;
+        if (FAILED(host.device->CreateCommandAllocator(type, IID_PPV_ARGS(allocator.GetAddressOf())))) return false;
+        const auto list = create_closed_list(*host.device.Get(), type);
+        if (!list || FAILED((*list)->Reset(allocator.Get(), nullptr))) return false;
+        record(*list->Get());
+        return SUCCEEDED((*list)->Close()) && SUCCEEDED(submit_host_list(queue, *list->Get()));
+    };
+
+    {
+        const auto cancelled = (*buffer)->span(0, tile);
+        if (!cancelled || (*buffer)->residency().reserved_chunks != 1) return false;
+    }
+    if ((*buffer)->residency().reserved_chunks != 0) return false;
+
+    auto surviving = (*buffer)->span(tile, 0);
+    if (!surviving) return false;
+    {
+        auto pin = (*buffer)->span(2 * tile - 1, 2);
+        if (!pin) return false;
+        const auto pending = (*buffer)->residency();
+        if (pending.reserved_chunks != 2 || pending.mapped_chunks != 0) return false;
+        if (!submit(host.copy, [&](ID3D12GraphicsCommandList& list) {
+                list.CopyBufferRegion(&(*buffer)->resource(), tile, upload->Get(), 0, 2 * tile);
+            }) || (*buffer)->residency().mapped_chunks != 2) return false;
+        if (!submit(host.compute, [&](ID3D12GraphicsCommandList& list) {
+                list.CopyBufferRegion(readback->Get(), 0, &(*buffer)->resource(), tile, 2 * tile);
+            })) return false;
+
+        if (FAILED((*readback)->Map(0, &bytes, &data))) return false;
+        const auto* read = static_cast<const unsigned char*>(data);
+        const bool same = std::all_of(read, read + tile, [](auto byte) { return byte == 0xe9; }) &&
+            std::all_of(read + tile, read + 2 * tile, [](auto byte) { return byte == 0x31; });
+        (*readback)->Unmap(0, &empty);
+        if (!same) return false;
+    }
+
+    const auto no_commands = [](ID3D12GraphicsCommandList&) {};
+    std::this_thread::sleep_for(std::chrono::milliseconds(2010));
+    if (!submit(host.direct, no_commands)) return false;
+    const auto resident = (*buffer)->residency();
+    if (resident.reserved_chunks != 1 || resident.mapped_chunks != 1) return false;
+
+    surviving = std::unexpected(E_FAIL);
+    buffer = std::unexpected(E_FAIL);
+    const auto before = host.tiles_fence->GetCompletedValue();
+    return submit(host.direct, no_commands) && host.tiles_fence->GetCompletedValue() == before + 1;
+}
+
 bool check_heap_feed(const larp::gpu::Host& host) {
     using namespace larp::gpu;
     constexpr auto size = 32;
@@ -1337,12 +1468,20 @@ int main() {
         std::fputs("FAIL: GPU memory budget\n", stderr);
         return 1;
     }
+    if (!check_sparse_buffers(*host)) {
+        std::fputs("FAIL: sparse buffer tile residency and cross-queue readback\n", stderr);
+        return 1;
+    }
     if (!check_heap_feed(*host)) {
         std::fputs("FAIL: graphics heap feed snapshots and readback\n", stderr);
         return 1;
     }
     if (!check_pager_arena()) {
         std::fputs("FAIL: streaming pager arena\n", stderr);
+        return 1;
+    }
+    if (!check_title_pager()) {
+        std::fputs("FAIL: resource map allocation, rollback and title budget accounting\n", stderr);
         return 1;
     }
     if (!check_region_ranges()) {
@@ -1368,6 +1507,10 @@ int main() {
     }
     if (!check_texture_barriers()) {
         std::fputs("FAIL: GPU enhanced barrier submission and readback\n", stderr);
+        return 1;
+    }
+    if (!larp::gpu::smoke::check_query_samples()) {
+        std::fputs("FAIL: measured title occlusion queries\n", stderr);
         return 1;
     }
     if (!check_title_descriptor_heap()) {

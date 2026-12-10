@@ -22,6 +22,7 @@ const MAX_ORDER: usize = 20;
 // @heap-ranges@
 // @pager@
 // @barriers@
+// @sparse@
 
 struct HostHeap {
     sampler: bool,
@@ -127,6 +128,21 @@ fn main() {
         let entries = [([u32::MAX, 0, 0, 0, 0, 0], 6), ([mip, 2, 1, 2, 0, 2], layout)];
         let resolved = resolve_subresource_layout([4, 3, 2], 0, entries, subresource).unwrap_or(u32::MAX);
         println!("layout {} {resolved}", state_layout(state));
+    }
+
+    const TILE: u64 = 64 << 10;
+    for chunk in [0, TILE, 3 * TILE] {
+        for bytes in [0, 1, TILE, TILE + 1, u64::MAX - 1, u64::MAX] {
+            println!("width {chunk} {bytes} {}", round_up_to_chunk(bytes, chunk).unwrap_or(u64::MAX));
+        }
+    }
+    for _ in 0..2048 {
+        let chunk = u64::from(next(&mut random, 4)) * TILE;
+        let width = u64::from(next(&mut random, 8)) * TILE;
+        let at = u64::from(next(&mut random, 10)) * (TILE / 2);
+        let length = if next(&mut random, 2) == 0 { u64::MAX } else { u64::from(next(&mut random, 1 << 20)) };
+        let (first, last) = span_chunks(width, chunk, at, length).unwrap_or((u32::MAX, u32::MAX));
+        println!("span {first} {last}");
     }
 
     for state in [0x1000, 0x2000, 0xffff_ffff, 0x400_0040, 0x100_0000] {

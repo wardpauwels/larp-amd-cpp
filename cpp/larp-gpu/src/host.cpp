@@ -2,6 +2,8 @@
 #include <larp/gpu/list.hpp>
 #include <larp/gpu/slotfree.hpp>
 
+#include "sparse_internal.hpp"
+
 #include <atomic>
 #include <cstdio>
 #include <cstdint>
@@ -108,6 +110,9 @@ std::expected<Host, HRESULT> create_host() {
     if (SUCCEEDED(CreateDXGIFactory2(0, IID_PPV_ARGS(factory.GetAddressOf())))) {
         factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(host.adapter.GetAddressOf()));
     }
+    auto residency = sparse::create_registry(host);
+    if (!residency) return std::unexpected(residency.error());
+    host.direct.sparse = host.compute.sparse = host.copy.sparse = std::move(*residency);
     return host;
 }
 
@@ -160,6 +165,12 @@ HRESULT submit_host_list(const HostQueue& queue, ID3D12CommandList& list) {
     // All callers using a runtime queue share its fence timeline.
     static std::mutex submission_mutex;
     std::unique_lock lock(submission_mutex);
+    // Every native list completes under this lock. Tiles can therefore be
+    // updated behind all earlier GPU work and ahead of all later queues.
+    if (queue.sparse) {
+        const auto tiles = sparse::flush(*queue.sparse);
+        if (FAILED(tiles)) return tiles;
+    }
     auto completed = queue.fence->GetCompletedValue();
     if (completed >= (std::numeric_limits<UINT64>::max)() - 1) return DXGI_ERROR_DEVICE_REMOVED;
     const auto target = completed + 1;

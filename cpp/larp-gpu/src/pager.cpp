@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <iterator>
+#include <utility>
 
 namespace larp::gpu::pager {
 
@@ -66,27 +67,22 @@ std::optional<std::uint32_t> PageBlocks::take(unsigned order) {
         for (auto k = split; k < original_order; ++k) free_[k].erase(lowest + (1u << k));
         throw;
     }
-    selected->erase(selected->begin());
+    // Keep an allocated node so giving a block back cannot fail for memory.
+    loaned_.insert(selected->extract(selected->begin()));
     return lowest;
 }
 
 void PageBlocks::give(std::uint32_t page, unsigned order) {
-    auto base = page;
-    auto combined = order;
-    while (combined < maximum_order) {
-        const auto buddy = base ^ (1u << combined);
-        if (!free_[combined].contains(buddy)) break;
-        base = (std::min)(base, buddy);
-        ++combined;
-    }
-
-    free_[combined].insert(base);
-    while (order < combined) {
+    auto loan = loaned_.extract(page);
+    if (loan.empty()) return;
+    while (order < maximum_order) {
         const auto buddy = page ^ (1u << order);
-        free_[order].erase(buddy);
+        if (free_[order].erase(buddy) == 0) break;
         page = (std::min)(page, buddy);
         ++order;
     }
+    loan.value() = page;
+    free_[order].insert(std::move(loan));
 }
 
 } // namespace larp::gpu::pager

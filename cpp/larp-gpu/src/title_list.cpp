@@ -181,20 +181,33 @@ void record(const Object* self, ListStep step) {
     }
 }
 
+void WINAPI begin_query(const Object* self, const Object* heap, UINT kind, UINT index) {
+    if (kind == D3D12_QUERY_TYPE_OCCLUSION && query::occlusion_count(heap)) {
+        record(self, TitleQueryControl{object::Retained(heap), index, true});
+    }
+}
+
+void WINAPI end_query(const Object* self, const Object* heap, UINT kind, UINT index) {
+    if (kind == D3D12_QUERY_TYPE_OCCLUSION && query::occlusion_count(heap)) {
+        record(self, TitleQueryControl{object::Retained(heap), index, false});
+    }
+}
+
 void WINAPI resolve_queries(const Object* self, const Object* heap, UINT kind, UINT first, UINT count,
                             const Object* buffer, UINT64 offset) {
     const auto zone = LARP_TRACY_ZONE_FINE("list: resolve queries");
     const auto bytes = resource::buffer_bytes(buffer);
     if (!bytes || offset > bytes->size) return;
 
+    const auto capacity = kind == D3D12_QUERY_TYPE_OCCLUSION ? query::occlusion_count(heap) : std::nullopt;
+    if (capacity) count = first < *capacity ? (std::min)(count, *capacity - first) : 0;
+
     UINT result_size = 8;
     UINT flags = 0;
     UINT64 value = 0;
     switch (kind) {
     case D3D12_QUERY_TYPE_OCCLUSION:
-        if (const auto capacity = query::occlusion_count(heap)) {
-            count = first < *capacity ? (std::min)(count, *capacity - first) : 0;
-        }
+
         value = query::default_samples;
         break;
     case D3D12_QUERY_TYPE_BINARY_OCCLUSION: value = 1; break;
@@ -207,6 +220,12 @@ void WINAPI resolve_queries(const Object* self, const Object* heap, UINT kind, U
     constexpr auto max_address = (std::numeric_limits<UINT64>::max)();
     if (output_size > bytes->size - offset || offset > max_address - bytes->address ||
         output_size > max_address - bytes->address - offset) return;
+
+    if (capacity && count != 0) {
+        record(self, TitleQueryResolve{object::Retained(heap), object::Retained(buffer), bytes->address + offset,
+                                      first, count});
+        return;
+    }
 
     auto& recording = list(self);
     std::scoped_lock lock(recording.mutex);
@@ -487,6 +506,8 @@ const auto make_functions = [](bool newer) {
     set(16, method(copy_texture_region));
     set(17, method(copy_resource));
     set(26, method(legacy_barriers));
+    set(28, method(begin_query));
+    set(29, method(end_query));
     set(30, method(resolve_queries));
     set(32, method(set_descriptor_heaps));
     set(51, method(clear_dsv));
@@ -541,6 +562,50 @@ void MemoryWrite::run() const {
     }
     if (write_fence_address(address, output, bytes)) return;
     if (mapped(address, bytes, true)) copy_mapped(reinterpret_cast<void*>(address), &output, bytes);
+}
+
+void TitleQueryControl::run(query::Tracker& tracker) const {
+    if (begin) tracker.begin(heap.get(), index);
+    else tracker.end(heap.get(), index);
+}
+
+void TitleQueryResolve::run() const {
+    for (UINT index = 0; index < count; ++index) {
+        const auto value = query::occlusion_value(heap.get(), first + index);
+        MemoryWrite{address + UINT64{index} * 8, value, 8, 0}.run();
+    }
+}
+
+void record_host_work(const Object* self, HostWorkKind kind, HostWorkRecorder encode) {
+    if (self && (self->table == old_functions.data() || self->table == new_functions.data())) {
+        record(self, HostWork{kind, std::move(encode)});
+    }
+}
+
+HRESULT HostWork::run(query::Tracker& tracker) const {
+    const auto drawing = kind == HostWorkKind::draw;
+    if (!encode) {
+        if (drawing) tracker.drawn(false, {});
+        return S_FALSE;
+    }
+
+    const auto host = title_host();
+    if (!host) return host.error();
+    const auto command = open_native_list(*(*host)->device.Get());
+    if (!command) {
+        if (drawing) tracker.drawn(false, {});
+        return command.error();
+    }
+    auto& list = *command->list.Get();
+    const auto counting = drawing && tracker.capture(**host, list);
+    encode(list);
+    if (counting) tracker.resolve(list);
+    const auto submitted = finish_native_list(**host, *command);
+    if (drawing) {
+        if (FAILED(submitted)) tracker.drawn(false, {});
+        else tracker.drawn(true, counting ? tracker.samples() : std::nullopt);
+    }
+    return submitted;
 }
 
 HRESULT TextureCopy::run() const {

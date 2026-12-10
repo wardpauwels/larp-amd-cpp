@@ -3,6 +3,7 @@
 #include <larp/gpu/device.hpp>
 #include <larp/gpu/fence.hpp>
 #include <larp/gpu/host.hpp>
+#include <larp/gpu/query.hpp>
 #include <larp/gpu/title_list.hpp>
 
 #include <d3d12.h>
@@ -18,6 +19,7 @@
 #include <optional>
 #include <system_error>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <variant>
 
@@ -52,6 +54,7 @@ struct Submission {
     std::size_t next_list = 0;
     std::size_t next_step = 0;
     std::size_t replay_from = 0;
+    query::Tracker queries;
 
     bool complete() const { return next_list == order.size(); }
 
@@ -93,21 +96,16 @@ struct Submission {
                 const auto& step = current[next_step];
                 if (const auto* wait = std::get_if<MemoryWait>(&step)) {
                     if (!wait->met()) return moved;
-                } else if (const auto* write = std::get_if<MemoryWrite>(&step)) {
-                    write->run();
-                } else if (const auto* copy = std::get_if<MemoryCopy>(&step)) {
-                    copy->run();
                 } else {
                     try {
-                        if (const auto* texture = std::get_if<TextureCopy>(&step)) {
-                            report_device_failure(texture->run());
-                        } else if (const auto* barrier = std::get_if<TitleBarriers>(&step)) {
-                            report_device_failure(barrier->run());
-                        } else if (const auto* clear = std::get_if<TitleClear>(&step)) {
-                            report_device_failure(clear->run());
-                        } else {
-                            report_device_failure(std::get<FootprintTransfer>(step).run());
-                        }
+                        std::visit([&](const auto& operation) {
+                            using T = std::remove_cvref_t<decltype(operation)>;
+                            if constexpr (std::is_same_v<T, HostWork>) report_device_failure(operation.run(queries));
+                            else if constexpr (std::is_same_v<T, TitleQueryControl>) operation.run(queries);
+                            else if constexpr (std::is_same_v<T, MemoryCopy> || std::is_same_v<T, MemoryWrite> ||
+                                               std::is_same_v<T, TitleQueryResolve>) operation.run();
+                            else if constexpr (!std::is_same_v<T, MemoryWait>) report_device_failure(operation.run());
+                        }, step);
                     } catch (const std::bad_alloc&) {
                         std::fputs("title queue: ran out of CPU memory preparing a D3D12 command\n", stderr);
                     }
@@ -115,6 +113,7 @@ struct Submission {
                 ++next_step;
                 moved = true;
             }
+            queries.close();
             next_step = 0;
             ++next_list;
         }

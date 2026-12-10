@@ -5,13 +5,17 @@
 #include <wrl/client.h>
 
 #include <expected>
+#include <memory>
 #include <string_view>
 
 namespace larp::gpu {
 
+namespace sparse { class Registry; }
+
 struct HostQueue {
     Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue;
     Microsoft::WRL::ComPtr<ID3D12Fence> fence;
+    std::shared_ptr<sparse::Registry> sparse;
 };
 
 struct Host {

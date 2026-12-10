@@ -31,9 +31,10 @@ $budget = Section 'pager.rs' 'fn auto_stream_budget(' '/// The budget'
 $states = Section 'host.rs' 'pub(crate) fn pc_state(' '/// The render target slots'
 $barrierConstants = Section 'barriers.rs' 'pub(crate) const SYNC_NONE' '///'
 $barriers = (Section 'barriers.rs' 'fn side(' '/// The texture barriers that take').Replace('crate::host::texture_state', 'texture_state')
+$sparse = Section 'sparse.rs' 'fn round_up_to_chunk(' 'impl Sparse {'
 $template = [IO.File]::ReadAllText((Join-Path $root 'examples\gpu-dump\bookkeeping.rs'))
 $expanded = $template.Replace('// @descriptor-take@', $take).Replace('// @descriptor-give@', $giveBack).
     Replace('// @region-ranges@', $ranges).Replace('// @heap-ranges@', "$heapOutside`n$heapOwn").
     Replace('// @pager@', "$pager`n$small`n$budget").
-    Replace('// @barriers@', "$states`n$barrierConstants`n$barriers")
+    Replace('// @barriers@', "$states`n$barrierConstants`n$barriers").Replace('// @sparse@', $sparse)
 [IO.File]::WriteAllText($Out, $expanded)

@@ -10,8 +10,6 @@
 namespace larp::gpu::pager {
 namespace {
 
-constexpr std::uint64_t own_block = 61442;
-
 unsigned pages_for(std::uint64_t size) {
     return static_cast<unsigned>(size / page_size + (size % page_size != 0));
 }
@@ -84,7 +82,7 @@ std::byte* Arena::take(std::uint64_t bytes, bool gpu, std::uint64_t budget) {
     if (!state_) return nullptr;
     auto& state = *state_;
     std::scoped_lock lock(state.mutex);
-    const bool slotted = bytes < own_block;
+    const bool slotted = bytes < block_threshold;
     const auto slots = slotted ? small_slots(bytes) : 0;
     if (slotted && slots < 16) {
         for (auto& [page, info] : state.live) {
@@ -136,7 +134,7 @@ bool Arena::give(void* address, std::uint64_t bytes, bool gpu) {
     const auto found = state.live.find(page);
     if (found == state.live.end() || found->second.gpu != gpu) return false;
     const auto info = found->second;
-    if (bytes < own_block) {
+    if (bytes < block_threshold) {
         const auto slots = small_slots(bytes);
         const auto first = static_cast<unsigned>(offset / slot_size);
         if (first + slots > 16 || (!info.slotted && info.order != 0)) return false;

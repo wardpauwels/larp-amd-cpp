@@ -5,6 +5,7 @@
 #include <larp/gpu/heapfeed.hpp>
 #include <larp/gpu/pager.hpp>
 #include <larp/gpu/regions.hpp>
+#include <larp/gpu/sparse.hpp>
 
 #include <array>
 #include <cstdio>
@@ -103,7 +104,23 @@ inline void dump_bookkeeping() {
                     resolved ? static_cast<UINT>(*resolved) : missing);
     }
 
-    for (UINT state : {0x1000u, 0x2000u, 0xffff'ffffu, 0x400'0040u, 0x100'0000u}) {
+    constexpr auto unknown = (std::numeric_limits<UINT64>::max)();
+    for (const UINT64 chunk : {UINT64{0}, sparse::tile_size, 3 * sparse::tile_size}) {
+        for (const UINT64 bytes : {UINT64{0}, UINT64{1}, sparse::tile_size, sparse::tile_size + 1, unknown - 1, unknown}) {
+            const auto width = sparse::round_up_to_chunk(bytes, chunk);
+            std::printf("width %llu %llu %llu\n", chunk, bytes, width.value_or(unknown));
+        }
+    }
+    for (unsigned step = 0; step < 2048; ++step) {
+        const auto chunk = static_cast<UINT64>(next(4)) * sparse::tile_size;
+        const auto width = static_cast<UINT64>(next(8)) * sparse::tile_size;
+        const auto at = static_cast<UINT64>(next(10)) * (sparse::tile_size / 2);
+        const auto length = next(2) == 0 ? unknown : static_cast<UINT64>(next(1 << 20));
+        const auto mapped = sparse::span_chunks(width, chunk, at, length);
+        std::printf("span %u %u\n", mapped ? mapped->first : missing, mapped ? mapped->second : missing);
+    }
+
+    for (UINT state :{0x1000u, 0x2000u, 0xffff'ffffu, 0x400'0040u, 0x100'0000u}) {
         std::printf("legacy %u %u\n", state, static_cast<UINT>(legacy_texture_layout(state)));
     }
     for (std::uint64_t physical : {0, 4, 8, 10, 16}) {
