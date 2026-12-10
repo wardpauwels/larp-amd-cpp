@@ -6,6 +6,7 @@
 #include <wrl/client.h>
 
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <new>
 #include <vector>
@@ -119,6 +120,24 @@ HRESULT WINAPI create(const Object*, UINT, const std::uint8_t* blob, std::size_t
 std::span<const std::uint8_t> serialized_bytes(const Object* root) {
     if (!root || root->table != functions.data()) return {};
     return reinterpret_cast<const RootSignature*>(root)->blob;
+}
+
+std::expected<Microsoft::WRL::ComPtr<ID3D12RootSignature>, HRESULT>
+create_host_signature(ID3D12Device& device, std::span<const D3D12_ROOT_PARAMETER> parameters) {
+    if (parameters.size() > (std::numeric_limits<UINT>::max)()) return std::unexpected(E_INVALIDARG);
+
+    const D3D12_ROOT_SIGNATURE_DESC desc{
+        static_cast<UINT>(parameters.size()), parameters.data(), 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE,
+    };
+    Microsoft::WRL::ComPtr<ID3DBlob> blob;
+    auto hr = D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, blob.GetAddressOf(), nullptr);
+    if (FAILED(hr)) return std::unexpected(hr);
+    if (!blob) return std::unexpected(E_FAIL);
+
+    Microsoft::WRL::ComPtr<ID3D12RootSignature> root;
+    hr = device.CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(root.GetAddressOf()));
+    if (FAILED(hr)) return std::unexpected(hr);
+    return root;
 }
 
 } // namespace larp::gpu::root

@@ -4,8 +4,20 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cstdint>
+#include <cwchar>
 #include <limits>
 #include <mutex>
+#include <optional>
+
+struct LarpSehFault {
+    std::uint32_t code;
+    std::uint32_t access_kind;
+    std::uint64_t address;
+    std::uint64_t access_address;
+};
+
+extern "C" int larp_seh_call(void (*call)(void*), void* context, LarpSehFault* fault);
 
 namespace larp::gpu {
 namespace {
@@ -168,15 +180,65 @@ HRESULT submit_host_list(const HostQueue& queue, ID3D12CommandList& list) {
 
 namespace {
 
+bool guard_pipeline_compiler(ID3D12Device& device) {
+    static const auto setting = []() -> std::optional<bool> {
+        wchar_t value[32]{};
+        const auto size = GetEnvironmentVariableW(L"LARP_COMPILER_GUARD", value, ARRAYSIZE(value));
+        if (size == 0 || size >= ARRAYSIZE(value)) return std::nullopt;
+        constexpr std::wstring_view whitespace = L" \t\r\n\v\f";
+        const std::wstring_view text(value, size);
+        const auto first = text.find_first_not_of(whitespace);
+        if (first == std::wstring_view::npos) return std::nullopt;
+        value[text.find_last_not_of(whitespace) + 1] = L'\0';
+        const auto matches = [&](const wchar_t* name) { return _wcsicmp(value + first, name) == 0; };
+        if (matches(L"1") || matches(L"on") || matches(L"true")) return true;
+        if (matches(L"0") || matches(L"off") || matches(L"false")) return false;
+        return std::nullopt;
+    }();
+    if (setting) return *setting;
+
+    ComPtr<IDXGIFactory4> factory;
+    ComPtr<IDXGIAdapter1> adapter;
+    DXGI_ADAPTER_DESC1 desc{};
+    return SUCCEEDED(CreateDXGIFactory2(0, IID_PPV_ARGS(factory.GetAddressOf()))) &&
+        SUCCEEDED(factory->EnumAdapterByLuid(device.GetAdapterLuid(), IID_PPV_ARGS(adapter.GetAddressOf()))) &&
+        SUCCEEDED(adapter->GetDesc1(&desc)) && desc.VendorId == 0x1002;
+}
+
 template<class Desc, class Create>
-std::expected<ComPtr<ID3D12PipelineState>, HRESULT> create_pipeline(Desc desc, Create create) {
+std::expected<ComPtr<ID3D12PipelineState>, HRESULT> create_pipeline(
+    ID3D12Device& device, Desc desc, Create create) {
     ComPtr<ID3D12PipelineState> pipeline;
-    HRESULT hr = create(&desc, IID_PPV_ARGS(pipeline.GetAddressOf()));
-    if (FAILED(hr) && desc.CachedPSO.CachedBlobSizeInBytes != 0) {
+    const bool guard = guard_pipeline_compiler(device);
+    const auto attempt = [&]() -> std::optional<HRESULT> {
+        if (!guard) return create(&desc, IID_PPV_ARGS(pipeline.ReleaseAndGetAddressOf()));
+
+        struct Call {
+            Desc* input;
+            Create* create;
+            ID3D12PipelineState** result;
+            HRESULT status;
+        } call{&desc, &create, pipeline.ReleaseAndGetAddressOf(), E_FAIL};
+        LarpSehFault fault{};
+        const auto trampoline = [](void* context) {
+            auto& args = *static_cast<Call*>(context);
+            args.status = (*args.create)(args.input, IID_PPV_ARGS(args.result));
+        };
+        if (larp_seh_call(trampoline, &call, &fault)) return call.status;
+
+        std::fprintf(stderr,
+            "host pipeline: driver shader compiler fault caught by LARP_COMPILER_GUARD (0x%08x); skipping pipeline\n",
+            fault.code);
+        return std::nullopt;
+    };
+
+    auto hr = attempt();
+    if (hr && FAILED(*hr) && desc.CachedPSO.CachedBlobSizeInBytes != 0) {
         desc.CachedPSO = {};
-        hr = create(&desc, IID_PPV_ARGS(pipeline.ReleaseAndGetAddressOf()));
+        hr = attempt();
     }
-    if (FAILED(hr)) return std::unexpected(hr);
+    if (!hr) return std::unexpected(E_FAIL);
+    if (FAILED(*hr)) return std::unexpected(*hr);
     return pipeline;
 }
 
@@ -184,14 +246,14 @@ std::expected<ComPtr<ID3D12PipelineState>, HRESULT> create_pipeline(Desc desc, C
 
 std::expected<ComPtr<ID3D12PipelineState>, HRESULT>
 create_compute_pipeline(ID3D12Device& device, D3D12_COMPUTE_PIPELINE_STATE_DESC desc) {
-    return create_pipeline(desc, [&](const auto* input, REFIID iid, void** out) {
+    return create_pipeline(device, desc, [&](const auto* input, REFIID iid, void** out) {
         return device.CreateComputePipelineState(input, iid, out);
     });
 }
 
 std::expected<ComPtr<ID3D12PipelineState>, HRESULT>
 create_graphics_pipeline(ID3D12Device& device, D3D12_GRAPHICS_PIPELINE_STATE_DESC desc) {
-    return create_pipeline(desc, [&](const auto* input, REFIID iid, void** out) {
+    return create_pipeline(device, desc, [&](const auto* input, REFIID iid, void** out) {
         return device.CreateGraphicsPipelineState(input, iid, out);
     });
 }

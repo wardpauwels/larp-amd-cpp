@@ -42,18 +42,55 @@ struct FenceSignal {
 
 
 struct Submission {
-    std::vector<TitleRecording> lists;
+    struct Entry {
+        const Object* source;
+        TitleRecording recording;
+    };
+
+    std::vector<Entry> lists;
+    std::vector<std::size_t> order;
     std::size_t next_list = 0;
     std::size_t next_step = 0;
+    std::size_t replay_from = 0;
 
-    bool complete() const { return next_list == lists.size(); }
+    bool complete() const { return next_list == order.size(); }
+
+    const std::vector<ListStep>& steps() const { return lists[order[next_list]].recording.steps; }
+
+    void append(const Object* source) {
+        if (!source) return;
+        const auto existing = std::find_if(lists.begin(), lists.end(), [=](const Entry& entry) {
+            return entry.source == source;
+        });
+        if (existing != lists.end()) {
+            const auto index = static_cast<std::size_t>(existing - lists.begin());
+            if (index >= replay_from) {
+                order.push_back(index);
+            } else {
+                static bool warned = false;
+                if (!std::exchange(warned, true)) {
+                    std::fputs("command lists: a list named twice by a submission that waits for memory values runs once "
+                               "(said once)\n", stderr);
+                }
+            }
+            return;
+        }
+
+        auto recording = take_title_list(source);
+        order.push_back(lists.size());
+        lists.push_back({source, std::move(recording)});
+        if (std::any_of(lists.back().recording.steps.begin(), lists.back().recording.steps.end(),
+                        [](const ListStep& step) { return std::holds_alternative<MemoryWait>(step); })) {
+            replay_from = lists.size();
+        }
+    }
 
     bool advance() {
         bool moved = false;
         while (!complete()) {
-            auto& steps = lists[next_list].steps;
-            while (next_step < steps.size()) {
-                const auto& step = steps[next_step];
+            const auto& current = steps();
+            while (next_step < current.size()) {
+                const auto& step = current[next_step];
                 if (const auto* wait = std::get_if<MemoryWait>(&step)) {
                     if (!wait->met()) return moved;
                 } else if (const auto* write = std::get_if<MemoryWrite>(&step)) {
@@ -145,7 +182,7 @@ bool has_memory_wait() {
         if (pending->operations.empty()) return false;
         const auto* submission = std::get_if<Submission>(&pending->operations.front());
         if (!submission || submission->complete()) return false;
-        const auto& steps = submission->lists[submission->next_list].steps;
+        const auto& steps = submission->steps();
         return submission->next_step < steps.size() &&
                std::holds_alternative<MemoryWait>(steps[submission->next_step]);
     });
@@ -202,9 +239,10 @@ void WINAPI execute(const Object* self, UINT count, const Object* const* lists) 
     try {
         Submission submission;
         submission.lists.reserve(count);
+        submission.order.reserve(count);
         auto& pending = std::get<Submission>(operations.emplace_back(std::move(submission)));
         for (UINT index = 0; index < count; ++index) {
-            pending.lists.push_back(take_title_list(lists[index]));
+            pending.append(lists[index]);
         }
         service_queues_locked();
     } catch (const std::bad_alloc&) {

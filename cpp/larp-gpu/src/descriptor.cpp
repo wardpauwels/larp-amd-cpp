@@ -1,4 +1,5 @@
 #include <larp/gpu/descriptor.hpp>
+#include <larp/tracy/tracy.hpp>
 
 #include <algorithm>
 #include <limits>
@@ -21,6 +22,7 @@ DynamicDescriptorSlots::DynamicDescriptorSlots(UINT base, UINT count)
     : base_(base), count_(checked_count(base, count)), slots_(count_), free_(count_) {}
 
 std::optional<UINT> DynamicDescriptorSlots::take(UINT count) {
+    const auto zone = LARP_TRACY_ZONE_FINE("tables: take dynamic slots");
     std::scoped_lock lock(mutex_);
     if (count == 0 || count > free_ || (shortest_refused_ && count >= *shortest_refused_)) {
         return std::nullopt;

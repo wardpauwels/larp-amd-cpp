@@ -42,4 +42,9 @@ create_readback_buffer(const Host& host, UINT64 size) {
     return create_buffer(host, size, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
 }
 
+std::expected<Microsoft::WRL::ComPtr<ID3D12Resource>, HRESULT>
+create_default_buffer(const Host& host, UINT64 size) {
+    return create_buffer(host, size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+}
+
 } // namespace larp::gpu

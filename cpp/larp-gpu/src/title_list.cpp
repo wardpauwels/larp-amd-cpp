@@ -1,3 +1,5 @@
+#include <larp/tracy/tracy.hpp>
+
 #include <larp/gpu/title_list.hpp>
 #include <larp/gpu/query.hpp>
 
@@ -144,6 +146,7 @@ UINT WINAPI release(const Object* self) {
 UINT WINAPI type(const Object* self) { return list(self).kind; }
 
 HRESULT WINAPI close(const Object* self) {
+    const auto zone = LARP_TRACY_ZONE("list: close");
     auto& recording = list(self);
     std::scoped_lock lock(recording.mutex);
     recording.closed = true;
@@ -151,6 +154,7 @@ HRESULT WINAPI close(const Object* self) {
 }
 
 HRESULT WINAPI reset(const Object* self, const Object* allocator, const Object*) {
+    const auto zone = LARP_TRACY_ZONE("list: reset");
     if (!allocator) return E_INVALIDARG;
     auto& recording = list(self);
     std::scoped_lock lock(recording.mutex);
@@ -179,6 +183,7 @@ void record(const Object* self, ListStep step) {
 
 void WINAPI resolve_queries(const Object* self, const Object* heap, UINT kind, UINT first, UINT count,
                             const Object* buffer, UINT64 offset) {
+    const auto zone = LARP_TRACY_ZONE_FINE("list: resolve queries");
     const auto bytes = resource::buffer_bytes(buffer);
     if (!bytes || offset > bytes->size) return;
 
@@ -218,11 +223,13 @@ void WINAPI resolve_queries(const Object* self, const Object* heap, UINT kind, U
 }
 
 void WINAPI copy_memory(const Object* self, UINT64 dest, UINT64 source, UINT64 size, UINT) {
+    const auto zone = LARP_TRACY_ZONE_FINE("list: copy memory");
     if (dest && source && size) record(self, MemoryCopy{dest, source, size});
 }
 
 void WINAPI copy_buffer_region(const Object* self, const Object* dest, UINT64 dest_offset,
                                const Object* source, UINT64 source_offset, UINT64 size) {
+    const auto zone = LARP_TRACY_ZONE_FINE("list: copy buffer region");
     const auto to = resource::buffer_bytes(dest);
     const auto from = resource::buffer_bytes(source);
     if (!to || !from || dest_offset > to->size || source_offset > from->size ||
@@ -234,6 +241,7 @@ void WINAPI copy_buffer_region(const Object* self, const Object* dest, UINT64 de
 }
 
 void WINAPI copy_resource(const Object* self, const Object* dest, const Object* source) {
+    const auto zone = LARP_TRACY_ZONE_FINE("list: copy resource");
     const auto to = resource::buffer_bytes(dest);
     const auto from = resource::buffer_bytes(source);
     if (to && from) {
@@ -249,6 +257,7 @@ void WINAPI copy_resource_x(const Object* self, const Object* dest, const Object
 
 void WINAPI copy_texture_region(const Object* self, const D3D12_TEXTURE_COPY_LOCATION* to, UINT x, UINT y, UINT z,
                                 const D3D12_TEXTURE_COPY_LOCATION* from, const D3D12_BOX* box) {
+    const auto zone = LARP_TRACY_ZONE_FINE("list: copy texture region");
     if (!to || !from || !to->pResource || !from->pResource) return;
     const bool upload = from->Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     const bool download = to->Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
@@ -327,6 +336,7 @@ void barrier_record_failed(const Object* self) {
 }
 
 void WINAPI barrier_groups(const Object* self, UINT count, const D3D12_BARRIER_GROUP* groups) {
+    const auto zone = LARP_TRACY_ZONE_FINE("list: barrier groups");
     if (count == 0) return;
     try {
         TitleBarriers batch;
@@ -405,11 +415,13 @@ void record_clear(const Object* self, UINT64 handle, UINT count, const D3D12_REC
 }
 
 void WINAPI clear_rtv(const Object* self, UINT64 handle, const float* color, UINT count, const D3D12_RECT* rects) {
+    const auto zone = LARP_TRACY_ZONE_FINE("list: clear");
     if (color) record_clear(self, handle, count, rects, false, color, 0, 0, 0);
 }
 
 void WINAPI clear_dsv(const Object* self, UINT64 handle, UINT flags, float depth, UINT8 stencil,
                       UINT count, const D3D12_RECT* rects) {
+    const auto zone = LARP_TRACY_ZONE_FINE("list: clear");
     if (flags & 3u) record_clear(self, handle, count, rects, true, nullptr, flags & 3u, depth, stencil);
 }
 
@@ -439,6 +451,7 @@ void WINAPI wait_value(const Object* self, UINT64 address, UINT comparison, UINT
 }
 
 unsigned char* WINAPI allocate_upload(const Object* self, UINT size, UINT alignment) {
+    const auto zone = LARP_TRACY_ZONE_FINE("list: allocate upload");
     if (!self) return nullptr;
     const auto align = (std::max)(16u, alignment);
     if (!std::has_single_bit(align)) return nullptr;

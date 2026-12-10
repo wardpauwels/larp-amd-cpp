@@ -1,3 +1,5 @@
+#include "gpu-bookkeeping.hpp"
+
 #include <larp/gpu/device.hpp>
 #include <larp/gpu/resource_layout.hpp>
 #include <larp/gpu/title_descriptor.hpp>
@@ -5,11 +7,18 @@
 #include <array>
 #include <bit>
 #include <cstdio>
+#include <string_view>
 #include <fcntl.h>
 #include <io.h>
 
-int main() {
+int main(int argc, char** argv) {
     if (_setmode(_fileno(stdout), _O_BINARY) == -1) return 1;
+
+    if (argc == 2 && std::string_view(argv[1]) == "--bookkeeping") {
+        dump_bookkeeping();
+        return 0;
+    }
+    if (argc != 1) return 1;
     namespace object = larp::gpu::object;
     namespace device = larp::gpu::device;
     namespace resource = larp::gpu::resource;

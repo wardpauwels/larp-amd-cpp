@@ -1,4 +1,5 @@
 #include <d3dcompiler.h>
+#include <larp/tracy/tracy.hpp>
 
 #include <larp/gpu/allocators.hpp>
 #include <larp/gpu/barriers.hpp>
@@ -9,7 +10,9 @@
 #include <larp/gpu/fence.hpp>
 #include <larp/gpu/frame.hpp>
 #include <larp/gpu/host.hpp>
+#include <larp/gpu/heapfeed.hpp>
 #include <larp/gpu/list.hpp>
+#include <larp/gpu/pager.hpp>
 #include <larp/gpu/queue.hpp>
 #include <larp/gpu/regions.hpp>
 #include <larp/gpu/resource.hpp>
@@ -424,9 +427,20 @@ bool check_title_queue(bool newer) {
     // and the registered event go away.
     larp::gpu::drain_title_queues();
     CloseHandle(event);
-    return registered == S_OK && woke == WAIT_OBJECT_0 && dest == source && completed.completed_value() == 2 &&
-           std::memcmp(committed_data, query_output.data(), sizeof(query_output)) == 0 &&
-           !larp::gpu::descriptors::shader_view(shader_handle);
+    if (registered != S_OK || woke != WAIT_OBJECT_0 || dest != source || completed.completed_value() != 2 ||
+        std::memcmp(committed_data, query_output.data(), sizeof(query_output)) != 0 ||
+        larp::gpu::descriptors::shader_view(shader_handle)) return false;
+
+    if (create_list(device, 0, kind, allocator.get(), nullptr, &list_iid, &raw) != S_OK) return false;
+    const Ref change(raw, release);
+    UINT64 copied = 8, received = 0;
+    copy(list.get(), reinterpret_cast<UINT64>(&received), reinterpret_cast<UINT64>(&copied), sizeof(copied), 0);
+    write(change.get(), reinterpret_cast<UINT64>(&copied), 22, 0, 0);
+    if (close(list.get()) != S_OK || close(change.get()) != S_OK) return false;
+
+    const std::array repeated{list.get(), change.get(), list.get()};
+    execute(consumer.get(), static_cast<UINT>(repeated.size()), repeated.data());
+    return received == 22;
 }
 
 bool check_title_descriptor_heap() {
@@ -643,6 +657,48 @@ bool check_card_memory() {
         placement.reserve(last_bytes, (std::numeric_limits<UINT64>::max)())) return false;
     placement.reset();
     return placement.reserve(last_bytes, 8) && placement.reserve(std::nullopt, 1);
+}
+
+bool pager_read_pending;
+
+bool pager_read_in_flight(const void*, std::size_t) {
+    return pager_read_pending;
+}
+
+bool check_pager_arena() {
+    using namespace larp::gpu::pager;
+    constexpr auto pages = 8;
+    const auto release = [](std::byte* ptr) { VirtualFree(ptr, 0, MEM_RELEASE); };
+    const std::unique_ptr<std::byte, decltype(release)> base(
+        static_cast<std::byte*>(VirtualAlloc(nullptr, pages * page_size, MEM_RESERVE, PAGE_NOACCESS)), release);
+    if (!base) return false;
+
+    Arena arena(base.get(), pages * page_size, pager_read_in_flight);
+    const auto budget = 4 * page_size;
+    const auto first = arena.take(0, false, budget);
+    const auto second = arena.take(2 * slot_size, false, budget);
+    const auto third = arena.take(1, true, budget);
+    const auto block = arena.take(65537, false, budget);
+    if (first != base.get() || second != base.get() + slot_size || third != base.get() + page_size ||
+        block != base.get() + 2 * page_size || arena.used() != budget ||
+        arena.take(1, false, slot_size) != first + 3 * slot_size ||
+        arena.take(65536, true, budget) || arena.give(third, 1, false)) return false;
+
+    first[0] = std::byte{1};
+    block[65536] = std::byte{2};
+    pager_read_pending = true;
+    if (!arena.give(block, 65537, false) || arena.used() != 2 * page_size ||
+        block[65536] != std::byte{2}) return false;
+    const auto resting = arena.take(65537, false, budget);
+    if (resting != base.get() + 4 * page_size) return false;
+    pager_read_pending = false;
+    if (!arena.give(resting, 65537, false)) return false;
+    const auto reused = arena.take(65537, false, budget);
+    if (reused != block || reused[65536] != std::byte{0}) return false;
+
+    return arena.give(first, 0, false) && arena.give(second, 2 * slot_size, false) &&
+        arena.give(first + 3 * slot_size, 1, false) && arena.give(third, 1, true) &&
+        arena.give(reused, 65537, false) && arena.used() == 0;
 }
 
 bool check_region_ranges() {
@@ -901,7 +957,7 @@ RWByteAddressBuffer result : register(u0);
     result.Store(0, numbers.Load(0) + strides.Load(4) + extra + uint(red * 255.0 + 0.5));
 }
 )";
-    ComPtr<ID3DBlob> code, error, serialized;
+    ComPtr<ID3DBlob> code, error;
     if (FAILED(D3DCompile(shader, sizeof(shader) - 1, nullptr, nullptr, nullptr, "main", "cs_5_1",
                          0, 0, code.GetAddressOf(), error.GetAddressOf()))) return false;
     const D3D12_DESCRIPTOR_RANGE ranges[]{
@@ -918,14 +974,10 @@ RWByteAddressBuffer result : register(u0);
     parameters[2].Descriptor = {0, 0};
     parameters[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
     parameters[3].Descriptor = {2, 0};
-    const D3D12_ROOT_SIGNATURE_DESC root_desc{4, parameters, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
-    if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(),
-                                           error.ReleaseAndGetAddressOf()))) return false;
-    ComPtr<ID3D12RootSignature> root;
-    if (FAILED(device.CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
-                                          IID_PPV_ARGS(root.GetAddressOf())))) return false;
+    const auto root = larp::gpu::root::create_host_signature(device, parameters);
+    if (!root) return false;
     D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc{};
-    pipeline_desc.pRootSignature = root.Get();
+    pipeline_desc.pRootSignature = root->Get();
     pipeline_desc.CS = {code->GetBufferPointer(), code->GetBufferSize()};
     const auto pipeline = larp::gpu::create_compute_pipeline(device, pipeline_desc);
     if (!pipeline) return false;
@@ -997,7 +1049,7 @@ RWByteAddressBuffer result : register(u0);
         list.Barrier(1, &group);
         ID3D12DescriptorHeap* const heaps[]{bound_views->heap, bound_samplers->heap};
         list.SetDescriptorHeaps(2, heaps);
-        list.SetComputeRootSignature(root.Get());
+        list.SetComputeRootSignature(root->Get());
         const auto gpu_view = bound_views->title_gpu(view);
         const auto gpu_sampler = bound_samplers->title_gpu(base(samplers.get()));
         if (!gpu_view || !gpu_sampler || bound_views->title_gpu(view + 1) || bound_views->title_gpu(view + 96)) return false;
@@ -1165,11 +1217,49 @@ bool copy_buffer(const larp::gpu::Host& host) {
     return match;
 }
 
-bool check_debug_messages(ID3D12Device* device) {
+bool check_heap_feed(const larp::gpu::Host& host) {
+    using namespace larp::gpu;
+    constexpr auto size = 32;
+    std::array<unsigned char, size> memory{};
+    memory.fill(1);
+    const auto base = reinterpret_cast<std::uintptr_t>(memory.data());
+    auto feed = heapfeed::Feed::create(host, base, size);
+    if (!feed) return false;
+
+    const std::array<RegionRanges::Range, 1> owned{{{base + 8, base + 16}}};
+    (*feed)->cards_own(owned);
+    memory.fill(2);
+    if (FAILED((*feed)->written(base + 4, 16))) return false;
+    memory.fill(3);
+    if (FAILED((*feed)->written(base + 6, 12))) return false;
+    memory.fill(4);
+    if (FAILED((*feed)->flush())) return false;
+
+    const auto readback = create_readback_buffer(host, size);
+    const auto list = create_closed_list(*host.device.Get(), D3D12_COMMAND_LIST_TYPE_COPY);
+    Microsoft::WRL::ComPtr<ID3D12CommandAllocator> allocator;
+    if (!readback || !list || FAILED(host.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY,
+        IID_PPV_ARGS(allocator.GetAddressOf()))) || FAILED((*list)->Reset(allocator.Get(), nullptr))) return false;
+    (*list)->CopyBufferRegion(readback->Get(), 0, (*feed)->buffer(), 0, size);
+    if (FAILED((*list)->Close()) || FAILED(submit_host_list(host.copy, *list->Get()))) return false;
+    const D3D12_RANGE range{0, size};
+    void* data = nullptr;
+    if (FAILED((*readback)->Map(0, &range, &data))) return false;
+    const std::array<unsigned char, size> expected{
+        1, 1, 1, 1, 2, 2, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1,
+        3, 3, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    };
+    const bool match = std::memcmp(data, expected.data(), size) == 0;
+    const D3D12_RANGE no_writes{0, 0};
+    (*readback)->Unmap(0, &no_writes);
+    return match;
+}
+
+bool check_debug_messages(ID3D12Device* device, bool required) {
     Microsoft::WRL::ComPtr<ID3D12InfoQueue> messages;
     if (FAILED(device->QueryInterface(IID_PPV_ARGS(messages.GetAddressOf())))) {
         std::puts("D3D12 debug message queue unavailable");
-        return true;
+        return !required;
     }
 
     for (UINT64 index = 0; index < messages->GetNumStoredMessages(); ++index) {
@@ -1190,11 +1280,24 @@ bool check_debug_messages(ID3D12Device* device) {
 } // namespace
 
 int main() {
+    if constexpr (larp::tracy::ON) larp::tracy::wait_for_profiler();
+    wchar_t require[2]{};
+    const bool require_validation = GetEnvironmentVariableW(L"LARP_GPU_REQUIRE_VALIDATION", require, 2) == 1
+        && require[0] == L'1';
+    bool gbv = false;
     Microsoft::WRL::ComPtr<ID3D12Debug> debug;
     if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(debug.GetAddressOf())))) {
         debug->EnableDebugLayer();
         Microsoft::WRL::ComPtr<ID3D12Debug1> validation;
-        if (SUCCEEDED(debug.As(&validation))) validation->SetEnableGPUBasedValidation(TRUE);
+        if (SUCCEEDED(debug.As(&validation))) {
+            validation->SetEnableGPUBasedValidation(TRUE);
+            gbv = true;
+        }
+    }
+
+    if (require_validation && !gbv) {
+        std::fputs("FAIL: D3D12 GPU-based validation unavailable\n", stderr);
+        return 1;
     }
 
     const auto host = larp::gpu::create_host();
@@ -1232,6 +1335,14 @@ int main() {
     }
     if (!check_card_memory()) {
         std::fputs("FAIL: GPU memory budget\n", stderr);
+        return 1;
+    }
+    if (!check_heap_feed(*host)) {
+        std::fputs("FAIL: graphics heap feed snapshots and readback\n", stderr);
+        return 1;
+    }
+    if (!check_pager_arena()) {
+        std::fputs("FAIL: streaming pager arena\n", stderr);
         return 1;
     }
     if (!check_region_ranges()) {
@@ -1275,9 +1386,12 @@ int main() {
         std::fputs("FAIL: dynamic descriptor slots\n", stderr);
         return 1;
     }
-    if (!check_debug_messages(host->device.Get())) {
+    const auto title_host = larp::gpu::title_host();
+    if (!title_host || !check_debug_messages(host->device.Get(), gbv) ||
+        !check_debug_messages((*title_host)->device.Get(), gbv)) {
         std::fputs("FAIL: D3D12 debug validation\n", stderr);
         return 1;
     }
+    if (gbv) std::puts("PASS: D3D12 debug layer and GPU-based validation");
     std::puts("PASS: D3D12 host and title GPU smoke checks");
 }
