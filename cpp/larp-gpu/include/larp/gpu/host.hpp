@@ -38,4 +38,9 @@ struct SubmissionProgress {
 
 HRESULT submit_host_list(const HostQueue& queue, ID3D12CommandList& list);
 
+[[nodiscard]] std::expected<Microsoft::WRL::ComPtr<ID3D12PipelineState>, HRESULT>
+create_compute_pipeline(ID3D12Device& device, D3D12_COMPUTE_PIPELINE_STATE_DESC desc);
+[[nodiscard]] std::expected<Microsoft::WRL::ComPtr<ID3D12PipelineState>, HRESULT>
+create_graphics_pipeline(ID3D12Device& device, D3D12_GRAPHICS_PIPELINE_STATE_DESC desc);
+
 } // namespace larp::gpu

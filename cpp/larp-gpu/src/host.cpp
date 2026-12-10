@@ -166,4 +166,34 @@ HRESULT submit_host_list(const HostQueue& queue, ID3D12CommandList& list) {
     return S_OK;
 }
 
+namespace {
+
+template<class Desc, class Create>
+std::expected<ComPtr<ID3D12PipelineState>, HRESULT> create_pipeline(Desc desc, Create create) {
+    ComPtr<ID3D12PipelineState> pipeline;
+    HRESULT hr = create(&desc, IID_PPV_ARGS(pipeline.GetAddressOf()));
+    if (FAILED(hr) && desc.CachedPSO.CachedBlobSizeInBytes != 0) {
+        desc.CachedPSO = {};
+        hr = create(&desc, IID_PPV_ARGS(pipeline.ReleaseAndGetAddressOf()));
+    }
+    if (FAILED(hr)) return std::unexpected(hr);
+    return pipeline;
+}
+
+} // namespace
+
+std::expected<ComPtr<ID3D12PipelineState>, HRESULT>
+create_compute_pipeline(ID3D12Device& device, D3D12_COMPUTE_PIPELINE_STATE_DESC desc) {
+    return create_pipeline(desc, [&](const auto* input, REFIID iid, void** out) {
+        return device.CreateComputePipelineState(input, iid, out);
+    });
+}
+
+std::expected<ComPtr<ID3D12PipelineState>, HRESULT>
+create_graphics_pipeline(ID3D12Device& device, D3D12_GRAPHICS_PIPELINE_STATE_DESC desc) {
+    return create_pipeline(desc, [&](const auto* input, REFIID iid, void** out) {
+        return device.CreateGraphicsPipelineState(input, iid, out);
+    });
+}
+
 } // namespace larp::gpu

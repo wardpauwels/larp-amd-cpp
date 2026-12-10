@@ -927,8 +927,8 @@ RWByteAddressBuffer result : register(u0);
     D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc{};
     pipeline_desc.pRootSignature = root.Get();
     pipeline_desc.CS = {code->GetBufferPointer(), code->GetBufferSize()};
-    ComPtr<ID3D12PipelineState> pipeline;
-    if (FAILED(device.CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(pipeline.GetAddressOf())))) return false;
+    const auto pipeline = larp::gpu::create_compute_pipeline(device, pipeline_desc);
+    if (!pipeline) return false;
 
     constexpr D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT, D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
                                         D3D12_MEMORY_POOL_UNKNOWN, 1, 1};
@@ -986,7 +986,7 @@ RWByteAddressBuffer result : register(u0);
         ComPtr<ID3D12CommandAllocator> allocator;
         if (FAILED(device.CreateCommandAllocator(queue_type, IID_PPV_ARGS(allocator.GetAddressOf())))) return false;
         const auto native = larp::gpu::create_closed_list(device, queue_type);
-        if (!native || FAILED((*native)->Reset(allocator.Get(), pipeline.Get()))) return false;
+        if (!native || FAILED((*native)->Reset(allocator.Get(), pipeline->Get()))) return false;
         auto& list = *native->Get();
         const auto bracket = larp::gpu::bracket_texture(*(*texture)->texture.Get(), {}, D3D12_BARRIER_LAYOUT_RENDER_TARGET,
                                                        D3D12_BARRIER_ACCESS_SHADER_RESOURCE);
