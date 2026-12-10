@@ -25,6 +25,7 @@ struct MemoryWrite {
     UINT64 value;
     UINT bytes;
     UINT flags;
+    object::Retained owner{};
     void run() const;
 };
 

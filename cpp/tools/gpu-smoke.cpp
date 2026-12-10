@@ -15,6 +15,7 @@
 #include <larp/gpu/resource.hpp>
 #include <larp/gpu/resource_layout.hpp>
 #include <larp/gpu/root.hpp>
+#include <larp/gpu/query.hpp>
 #include <larp/gpu/signature.hpp>
 #include <larp/gpu/slotfree.hpp>
 #include <larp/gpu/texheap.hpp>
@@ -366,6 +367,18 @@ bool check_title_queue(bool newer) {
     const auto copy_buffer = std::bit_cast<void (WINAPI*)(
         const object::Object*, const object::Object*, UINT64, const object::Object*, UINT64, UINT64)>(list->table[15]);
     copy_buffer(list.get(), committed.get(), 0, placed.get(), 0, sizeof(buffer_contents));
+    namespace query = larp::gpu::query;
+    const auto create_query = std::bit_cast<decltype(&query::create)>(device->table[39]);
+    const object::Iid query_iid{__uuidof(ID3D12QueryHeap)};
+    const D3D12_QUERY_HEAP_DESC query_desc{D3D12_QUERY_HEAP_TYPE_OCCLUSION, 1, 0};
+    const object::Object* query_heap = nullptr;
+    if (create_query(device, &query_desc, &query_iid, &query_heap) != S_OK || !query_heap) return false;
+    const Ref queries(query_heap, release);
+    const auto resolve = std::bit_cast<void (WINAPI*)(const object::Object*, const object::Object*,
+        UINT, UINT, UINT, const object::Object*, UINT64)>(list->table[30]);
+    resolve(list.get(), queries.get(), D3D12_QUERY_TYPE_OCCLUSION, 0, 2, committed.get(), 0);
+    resolve(list.get(), queries.get(), D3D12_QUERY_TYPE_BINARY_OCCLUSION, 0, 2, committed.get(), 8);
+    const std::array<UINT64, 2> query_output{query::default_samples, buffer_contents[1]};
     std::array<UINT, 8> shader_record{};
     const auto shader_handle = reinterpret_cast<UINT64>(shader_record.data());
     const auto create_srv = std::bit_cast<decltype(&larp::gpu::descriptors::create_srv)>(device->table[18]);
@@ -397,7 +410,7 @@ bool check_title_queue(bool newer) {
     larp::gpu::drain_title_queues();
     CloseHandle(event);
     return registered == S_OK && woke == WAIT_OBJECT_0 && dest == source && completed.completed_value() == 2 &&
-           std::memcmp(committed_data, buffer_contents.data(), sizeof(buffer_contents)) == 0 &&
+           std::memcmp(committed_data, query_output.data(), sizeof(query_output)) == 0 &&
            !larp::gpu::descriptors::shader_view(shader_handle);
 }
 

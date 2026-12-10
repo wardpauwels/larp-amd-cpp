@@ -4,6 +4,7 @@
 #include <larp/gpu/frame.hpp>
 #include <larp/gpu/list.hpp>
 #include <larp/gpu/queue.hpp>
+#include <larp/gpu/query.hpp>
 #include <larp/gpu/title_descriptor.hpp>
 #include <larp/gpu/title_list.hpp>
 #include <larp/gpu/title_resource.hpp>
@@ -138,6 +139,7 @@ const auto functions = [] {
     table[29] = method(resource::create_placed);
     table[36] = method(create_title_fence);
     table[38] = method(resource::copyable_footprints);
+    table[39] = method(query::create);
     table[41] = method(signature::create);
     table[48] = method(create_title_queue_x);
     table[57] = method(unknown_pipeline);

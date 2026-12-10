@@ -1,4 +1,5 @@
 #include <larp/gpu/title_list.hpp>
+#include <larp/gpu/query.hpp>
 
 #include <larp/gpu/allocators.hpp>
 #include <larp/gpu/barriers.hpp>
@@ -166,6 +167,46 @@ void record(const Object* self, ListStep step) {
     if (recording.closed || FAILED(recording.record_status)) return;
     try {
         recording.steps.push_back(std::move(step));
+    } catch (const std::bad_alloc&) {
+        recording.record_status = E_OUTOFMEMORY;
+    }
+}
+
+void WINAPI resolve_queries(const Object* self, const Object* heap, UINT kind, UINT first, UINT count,
+                            const Object* buffer, UINT64 offset) {
+    const auto bytes = resource::buffer_bytes(buffer);
+    if (!bytes || offset > bytes->size) return;
+
+    UINT result_size = 8;
+    UINT flags = 0;
+    UINT64 value = 0;
+    switch (kind) {
+    case D3D12_QUERY_TYPE_OCCLUSION:
+        if (const auto capacity = query::occlusion_count(heap)) {
+            count = first < *capacity ? (std::min)(count, *capacity - first) : 0;
+        }
+        value = query::default_samples;
+        break;
+    case D3D12_QUERY_TYPE_BINARY_OCCLUSION: value = 1; break;
+    case D3D12_QUERY_TYPE_TIMESTAMP: flags = 1; break;
+    case D3D12_QUERY_TYPE_PIPELINE_STATISTICS: result_size = 88; break;
+    default: result_size = 16; break;
+    }
+
+    const UINT64 output_size = UINT64{count} * result_size;
+    constexpr auto max_address = (std::numeric_limits<UINT64>::max)();
+    if (output_size > bytes->size - offset || offset > max_address - bytes->address ||
+        output_size > max_address - bytes->address - offset) return;
+
+    auto& recording = list(self);
+    std::scoped_lock lock(recording.mutex);
+    if (recording.closed || FAILED(recording.record_status)) return;
+    try {
+        for (UINT64 i = 0; i < output_size; i += 8) {
+            const bool first_word = i % result_size == 0;
+            recording.steps.emplace_back(MemoryWrite{bytes->address + offset + i,
+                first_word ? value : 0, 8, first_word ? flags : 0, object::Retained(buffer)});
+        }
     } catch (const std::bad_alloc&) {
         recording.record_status = E_OUTOFMEMORY;
     }
@@ -428,6 +469,7 @@ const auto make_functions = [](bool newer) {
     set(16, method(copy_texture_region));
     set(17, method(copy_resource));
     set(26, method(legacy_barriers));
+    set(30, method(resolve_queries));
     set(32, method(set_descriptor_heaps));
     set(51, method(clear_dsv));
     set(52, method(clear_rtv));
