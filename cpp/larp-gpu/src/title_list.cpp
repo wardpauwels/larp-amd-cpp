@@ -29,6 +29,11 @@ using object::Iid;
 using object::Object;
 using object::method;
 
+bool copy_mapped(void* dest, const void* source, SIZE_T size) {
+    SIZE_T copied = 0;
+    return ReadProcessMemory(GetCurrentProcess(), source, dest, size, &copied) && copied == size;
+}
+
 bool mapped(UINT64 address, UINT64 size, bool write) {
     constexpr auto max = (std::numeric_limits<UINT64>::max)();
     if (address == 0 || size > max - address) return false;
@@ -494,8 +499,18 @@ const auto new_functions = make_functions(true);
 } // namespace
 
 void MemoryCopy::run() const {
-    if (size != 0 && mapped(source, size, false) && mapped(dest, size, true)) {
-        std::memmove(reinterpret_cast<void*>(dest), reinterpret_cast<const void*>(source), static_cast<std::size_t>(size));
+    if (!size || dest == source || !mapped(source, size, false) || !mapped(dest, size, true)) return;
+    auto* to = reinterpret_cast<void*>(dest);
+    const auto* from = reinterpret_cast<const void*>(source);
+    const UINT64 distance = dest > source ? dest - source : source - dest;
+    if (distance >= size) {
+        copy_mapped(to, from, size);
+        return;
+    }
+
+    std::unique_ptr<unsigned char[]> snapshot(new (std::nothrow) unsigned char[size]);
+    if (snapshot && copy_mapped(snapshot.get(), from, size)) {
+        copy_mapped(to, snapshot.get(), size);
     }
 }
 
@@ -512,7 +527,7 @@ void MemoryWrite::run() const {
         output = static_cast<UINT64>(ticks.QuadPart);
     }
     if (write_fence_address(address, output, bytes)) return;
-    if (mapped(address, bytes, true)) std::memcpy(reinterpret_cast<void*>(address), &output, bytes);
+    if (mapped(address, bytes, true)) copy_mapped(reinterpret_cast<void*>(address), &output, bytes);
 }
 
 HRESULT TextureCopy::run() const {
@@ -806,7 +821,10 @@ HRESULT FootprintTransfer::run() const {
         if (FAILED(hr)) return hr;
         auto* transfer = static_cast<unsigned char*>(data);
         for (UINT64 row = 0; row < rows; ++row) {
-            std::memcpy(transfer + row * host_pitch, title_bytes + row * footprint.RowPitch, row_size);
+            if (!copy_mapped(transfer + row * host_pitch, title_bytes + row * footprint.RowPitch, row_size)) {
+                (*staging)->Unmap(0, &empty);
+                return E_INVALIDARG;
+            }
         }
         (*staging)->Unmap(0, &range);
     }
@@ -849,7 +867,10 @@ HRESULT FootprintTransfer::run() const {
     if (FAILED(hr)) return hr;
     const auto* transfer = static_cast<const unsigned char*>(data);
     for (UINT64 row = 0; row < rows; ++row) {
-        std::memcpy(title_bytes + row * footprint.RowPitch, transfer + row * host_pitch, row_size);
+        if (!copy_mapped(title_bytes + row * footprint.RowPitch, transfer + row * host_pitch, row_size)) {
+            (*staging)->Unmap(0, &empty);
+            return E_INVALIDARG;
+        }
     }
     (*staging)->Unmap(0, &empty);
     return S_OK;

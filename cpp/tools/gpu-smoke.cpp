@@ -263,6 +263,21 @@ bool check_title_resource_layouts() {
     return total == invalid && layouts[0].Offset == invalid && row_sizes[0] == invalid;
 }
 
+bool check_title_memory_copy() {
+    std::array<unsigned char, 5> data{1, 2, 3, 4, 5};
+    const auto address = reinterpret_cast<UINT64>(data.data());
+    larp::gpu::MemoryCopy{address + 1, address, 4}.run();
+    const std::array<unsigned char, 5> expected{1, 1, 2, 3, 4};
+    if (data != expected) return false;
+
+    void* inaccessible = VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS);
+    if (!inaccessible) return false;
+    const auto inaccessible_address = reinterpret_cast<UINT64>(inaccessible);
+    larp::gpu::MemoryCopy{address, inaccessible_address, data.size()}.run();
+    larp::gpu::MemoryCopy{inaccessible_address, address, data.size()}.run();
+    return VirtualFree(inaccessible, 0, MEM_RELEASE) && data == expected;
+}
+
 bool check_title_queue(bool newer) {
     namespace object = larp::gpu::object;
     const auto* device = larp::gpu::device::title_device();
@@ -1236,7 +1251,7 @@ int main() {
         std::fputs("FAIL: title frame pacing and allocator ABI\n", stderr);
         return 1;
     }
-    if (!check_title_queue(false) || !check_title_queue(true)) {
+    if (!check_title_memory_copy() || !check_title_queue(false) || !check_title_queue(true)) {
         std::fputs("FAIL: title queues and command-list memory operations\n", stderr);
         return 1;
     }
